@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conch · 窗口共享 / Window sharing</title>
+<style>
+:root{color-scheme:dark;font:16px/1.6 system-ui,sans-serif;background:#0e0e10;color:#eee}
+body{max-width:34rem;margin:clamp(3rem,15vh,9rem) auto;padding:0 1.5rem}
+header{color:#a1a1aa;border-bottom:1px solid #232328;padding-bottom:1rem}
+h1{font-size:1.7rem;line-height:1.25} p{color:#bcbcc3}
+button{font:inherit;color:#111113;background:#ededf0;border:0;border-radius:6px;padding:.5rem 1rem;cursor:pointer}
+button:disabled{opacity:.6} [role=status]{min-height:1.6rem}
+</style>
+<header>Conch</header>
+<main><h1 id="heading">共享排障窗口</h1>
+<p id="notice">选择已登录的终端窗口或堡垒机标签页。AI 查询时会收到当时的画面，包括画面中可见的敏感信息。保留本页即可继续使用电脑。</p>
+<button id="toggle" type="button" disabled>选择窗口</button>
+<p id="status" role="status"></p></main>
+<script src="/share.js"></script>
+</html>

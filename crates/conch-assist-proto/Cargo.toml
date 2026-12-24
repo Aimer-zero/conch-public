@@ -1,0 +1,18 @@
+[package]
+name = "conch-assist-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared E2EE crypto, protocol, read-only SQL guard, and secret redaction for Conch Remote Assist"
+
+[dependencies]
+base64 = "0.22"
+jpeg-decoder = { version = "0.3.2", default-features = false }
+getrandom = "0.3"
+regex = "1"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+url = "2"

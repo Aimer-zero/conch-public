@@ -1,0 +1,35 @@
+source "$CONCH_INTEGRATION_DIR/environment"
+unset CONCH_INTEGRATION_DIR
+if [[ ${CONCH_LOGIN_SHELL-} == 1 ]]; then
+  unset CONCH_LOGIN_SHELL
+  [[ -r /etc/profile ]] && source /etc/profile
+  if [[ -r ~/.bash_profile ]]; then source ~/.bash_profile
+  elif [[ -r ~/.bash_login ]]; then source ~/.bash_login
+  elif [[ -r ~/.profile ]]; then source ~/.profile
+  elif [[ -r ~/.bashrc ]]; then source ~/.bashrc; fi
+else [[ -r ~/.bashrc ]] && source ~/.bashrc; fi
+__conch_precmd() {
+  local code=$? path=$PWD
+  path=${path//\%/%25}; path=${path//\#/%23}; path=${path//\?/%3F}; path=${path// /%20}
+  path=${path//$'\e'/%1B}; path=${path//$'\a'/%07}; path=${path//$'\n'/%0A}; path=${path//$'\r'/%0D}; path=${path//$'\t'/%09}
+  __conch_osc '\e]133;D;%s\a\e]133;A\a\e]7;file://localhost%s\a' "$code" "$path"
+  __conch_environment
+  local marker='\[\e]133;B\a\]'
+  [[ -n ${TMUX-} ]] && marker='\[\ePtmux;\e\e]133;B\a\e\\\]'
+  case $PS1 in *"$marker"*) ;; *) PS1=$PS1$marker ;; esac
+  return "$code"
+}
+# Bash 4.4+ has a pre-command prompt; leave existing DEBUG traps untouched.
+if (( BASH_VERSINFO[0] > 4 || ( BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4 ) )); then
+  if [[ -n ${TMUX-} ]]; then PS0=$'\ePtmux;\e\e]133;C\a\e\\'${PS0-}; else PS0=$'\e]133;C\a'${PS0-}; fi
+fi
+# PROMPT_COMMAND arrays are only executed as a list from Bash 5.1 onward.
+# macOS ships Bash 3.2, which would silently discard every element after [0].
+if (( BASH_VERSINFO[0] > 5 || ( BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 ) )); then
+  PROMPT_COMMAND=(__conch_precmd "${PROMPT_COMMAND[@]}")
+else
+  PROMPT_COMMAND=$'__conch_precmd\n'${PROMPT_COMMAND-}
+fi
+
+# sudo -E / nested shells must not inherit a hook whose functions only exist here.
+export -n PROMPT_COMMAND PS0

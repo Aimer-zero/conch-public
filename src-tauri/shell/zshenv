@@ -1,0 +1,5 @@
+# Only this Conch child uses the temporary ZDOTDIR; user dotfiles are untouched.
+if [[ -n ${CONCH_USER_ZDOTDIR-} ]]; then export ZDOTDIR=$CONCH_USER_ZDOTDIR; else unset ZDOTDIR; fi
+[[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
+export CONCH_USER_ZDOTDIR=${ZDOTDIR:-$HOME}
+export ZDOTDIR=$CONCH_INTEGRATION_DIR

@@ -1,0 +1,24 @@
+source "$CONCH_INTEGRATION_DIR/environment"
+export ZDOTDIR=$CONCH_USER_ZDOTDIR
+unset CONCH_USER_ZDOTDIR CONCH_INTEGRATION_DIR
+[[ -r $ZDOTDIR/.zshrc ]] && source "$ZDOTDIR/.zshrc"
+__conch_directory() {
+  local conch_path=$PWD
+  conch_path=${conch_path//\%/%25}; conch_path=${conch_path//\#/%23}; conch_path=${conch_path//\?/%3F}; conch_path=${conch_path// /%20}
+  conch_path=${conch_path//$'\e'/%1B}; conch_path=${conch_path//$'\a'/%07}; conch_path=${conch_path//$'\n'/%0A}; conch_path=${conch_path//$'\r'/%0D}; conch_path=${conch_path//$'\t'/%09}
+  __conch_osc '\e]7;file://localhost%s\a' "$conch_path"
+}
+__conch_precmd() {
+  local code=$?
+  __conch_osc '\e]133;D;%s\a\e]133;A\a' "$code"
+  __conch_directory
+  __conch_environment
+  local marker=$'%{\e]133;B\a%}'
+  [[ -n ${TMUX-} ]] && marker=$'%{\ePtmux;\e\e]133;B\a\e\\%}'
+  [[ $PS1 == *$marker* ]] || PS1=$PS1$marker
+  return "$code"
+}
+__conch_preexec() { __conch_osc '\e]133;C\a'; }
+typeset -ga precmd_functions preexec_functions
+precmd_functions=(__conch_precmd ${precmd_functions:#__conch_precmd})
+preexec_functions=(__conch_preexec ${preexec_functions:#__conch_preexec})

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "conch-assist-proto",
+    "conch-relay",
+    "conch-probe",
+    "conch-mosh",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+authors = ["Conch"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

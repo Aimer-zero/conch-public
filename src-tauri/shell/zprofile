@@ -1,0 +1,6 @@
+# Read the user's login environment before .zshrc, while retaining Conch's next
+# startup wrapper. A user-selected ZDOTDIR in .zprofile is honored as well.
+if [[ -n ${CONCH_USER_ZDOTDIR-} ]]; then export ZDOTDIR=$CONCH_USER_ZDOTDIR; else unset ZDOTDIR; fi
+[[ -r ${ZDOTDIR:-$HOME}/.zprofile ]] && source "${ZDOTDIR:-$HOME}/.zprofile"
+export CONCH_USER_ZDOTDIR=${ZDOTDIR:-$HOME}
+export ZDOTDIR=$CONCH_INTEGRATION_DIR

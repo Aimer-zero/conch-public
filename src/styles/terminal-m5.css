@@ -1,0 +1,58 @@
+/* Track M5-A styles: terminal ligatures, command block error highlights, reconnect banner & host accents */
+
+.conch-term-ligatures,
+.conch-term-ligatures .xterm,
+.conch-term-ligatures .xterm-rows,
+.conch-term-ligatures .xterm-screen,
+.conch-ligatures-on {
+  font-variant-ligatures: contextual common-ligatures;
+  font-feature-settings:
+    "liga" 1,
+    "calt" 1;
+}
+
+.conch-term-no-ligatures,
+.conch-term-no-ligatures .xterm,
+.conch-term-no-ligatures .xterm-rows,
+.conch-term-no-ligatures .xterm-screen,
+.conch-ligatures-off {
+  font-variant-ligatures: none;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+
+.cmd-block-pre {
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.cmd-block-line {
+  display: block;
+  padding-inline: 0.5rem;
+  border-left: 2px solid transparent;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cmd-block-line-error {
+  background: color-mix(in srgb, var(--color-danger) 14%, transparent);
+  border-left-color: var(--color-danger);
+  color: #fda4af;
+}
+
+.cmd-block-line-warn {
+  background: color-mix(in srgb, var(--color-warn) 12%, transparent);
+  border-left-color: var(--color-warn);
+  color: #fcd34d;
+}
+
+.conch-reconnect-banner {
+  background: color-mix(in srgb, var(--color-panel) 94%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.conch-restore-bar {
+  background: color-mix(in srgb, var(--color-panel) 92%, transparent);
+}

@@ -1,0 +1,160 @@
+/* Kubernetes troubleshooting */
+
+/* Aggregate log severity row indicators & tints */
+.kube-log-row-error > td {
+  background: color-mix(in srgb, var(--color-danger) 11%, transparent);
+}
+.kube-log-row-error > td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-danger);
+}
+
+.kube-log-row-warn > td {
+  background: color-mix(in srgb, var(--color-warn) 10%, transparent);
+}
+.kube-log-row-warn > td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-warn);
+}
+
+.kube-log-row-focused > td {
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent) !important;
+  outline: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
+  outline-offset: -1px;
+}
+
+/* Inline search / regex match highlights */
+.kube-log-match {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-warn) 26%, transparent);
+  color: inherit;
+  padding-inline: 1px;
+}
+
+.kube-log-match-active {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-warn) 58%, transparent);
+  color: #fafafa;
+  outline: 1px solid var(--color-warn);
+  padding-inline: 1px;
+}
+
+/* Correlated K8s event timeline strip */
+.kube-log-timeline {
+  background: color-mix(in srgb, var(--color-panel) 90%, var(--color-sidebar));
+}
+
+.kube-log-timeline-item {
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.kube-log-timeline-item:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--color-raised) 85%, transparent);
+}
+
+/* Node capacity layered progress bars */
+.kube-cap-track {
+  position: relative;
+  height: 0.5rem;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-edge) 85%, var(--color-bg));
+}
+
+.kube-cap-bar-limits {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  border-radius: 9999px;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--color-warn) 42%, transparent),
+    color-mix(in srgb, var(--color-warn) 42%, transparent) 4px,
+    color-mix(in srgb, var(--color-warn) 20%, transparent) 4px,
+    color-mix(in srgb, var(--color-warn) 20%, transparent) 8px
+  );
+  transition: width 180ms ease;
+}
+
+.kube-cap-bar-requests {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-ok) 58%, transparent);
+  transition: width 180ms ease;
+}
+
+.kube-cap-bar-usage {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  border-radius: 9999px;
+  background: #d4d4d8;
+  transition: width 180ms ease;
+}
+
+.kube-cap-bar-usage-mem {
+  background: #a1a1aa;
+}
+
+.kube-cap-bar-overcommit {
+  background: var(--color-danger);
+}
+
+/* Compact inline node utilization bar in resource table */
+.kube-node-inline-track {
+  height: 0.25rem;
+  width: 3.5rem;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--color-edge);
+}
+
+.kube-node-inline-fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 180ms ease;
+}
+
+/* PDB impact panel cards */
+.kube-pdb-card-blocked {
+  border-color: color-mix(in srgb, var(--color-danger) 48%, transparent);
+  background: color-mix(in srgb, var(--color-danger) 11%, transparent);
+}
+
+.kube-pdb-card-constrained {
+  border-color: color-mix(in srgb, var(--color-warn) 45%, transparent);
+  background: color-mix(in srgb, var(--color-warn) 10%, transparent);
+}
+
+/* Topology warning badge & strip */
+.kube-topo-warn-badge {
+  background: color-mix(in srgb, var(--color-warn) 20%, transparent);
+  color: var(--color-warn);
+  border: 1px solid color-mix(in srgb, var(--color-warn) 42%, transparent);
+}
+
+/* CRD ecosystem filter pills */
+.kube-crd-pill {
+  border: 1px solid var(--color-edge);
+  background: var(--color-raised);
+  color: var(--color-weak);
+  transition:
+    border-color 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.kube-crd-pill:hover {
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  color: var(--color-neutral-100);
+}
+
+.kube-crd-pill-active {
+  border-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: var(--color-accent);
+}

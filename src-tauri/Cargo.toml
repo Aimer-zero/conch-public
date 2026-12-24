@@ -1,0 +1,97 @@
+[package]
+name = "conch"
+version = "3.0.0-rc.1"
+description = "Conch - Local-first desktop workspace for infrastructure operations"
+authors = ["Conch"]
+license = "MPL-2.0"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "conch_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+portable-pty = "0.9"
+base64 = "0.22"
+encoding_rs = "0.8"
+sha2 = "0.11"
+ring = "0.17"
+russh = "0.64.1"
+tauri-plugin-single-instance = "2.5.2"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tempfile = "3"
+# M3 Task 3：exec_command 的本地进程 + 超时
+tokio = { version = "1", features = ["macros", "rt", "sync", "time", "process", "fs", "io-util", "net"] }
+getrandom = "0.3"
+# M3 Task 4：LLM SSE 流式转发（OpenAI 兼容）
+reqwest = { version = "0.12", features = ["json", "rustls-tls-manual-roots", "stream"] }
+futures-util = "0.3"
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+russh-sftp = "3.0.1"
+rfd = "0.17.2"
+zip = { version = "9.1.3", default-features = false }
+# M4-2：ZModem rz/sz（caller-driven 状态机，MIT OR Apache-2.0；wire↔SSH channel、file↔本地文件）
+zmodem2 = "0.7"
+tauri-plugin-updater = "=2.14.1"
+# Match the updater client without changing the model HTTP client.
+reqwest-updater = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+serde-saphyr = "2.1.1"
+kube-client = { version = "2.0", default-features = false, features = ["client", "rustls-tls", "ring", "ws", "gzip", "http-proxy", "socks5"] }
+k8s-openapi = { version = "0.26", features = ["latest"] }
+http = "1"
+http-body-util = "0.1"
+shell-words = "1.1"
+conch-assist-proto = { path = "../crates/conch-assist-proto" }
+conch-probe = { path = "../crates/conch-probe", default-features = false }
+conch-mosh = { path = "../crates/conch-mosh" }
+conch-relay = { path = "../crates/conch-relay" }
+tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+url = "2"
+if-addrs = "0.15.0"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(unix)'.dependencies]
+tokio = { version = "1", features = ["signal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# Keep `panic = "unwind"` in release builds: macOS `wry` uses `objc2::exception::catch`
+# to catch WebKit `WKURLSchemeTask` Objective-C exceptions when a cancelled/background
+# IPC request races with `didReceiveResponse:` / `didReceiveData:` / `didFinish`.
+# Compiling with `panic = "abort"` turns `try_objc_execute_closure` into `nounwind`,
+# causing `panic in a function that cannot unwind` -> SIGABRT crashes in production.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "unwind"
+strip = true

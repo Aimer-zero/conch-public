@@ -1,0 +1,24 @@
+# tmux 3.3+ passthrough preserves shell metadata for the outer terminal.
+__conch_osc() {
+  local data
+  printf -v data "$@"
+  if [[ -n ${TMUX-} ]]; then
+    data=${data//$'\e'/$'\e\e'}
+    printf '\ePtmux;%s\e\\' "$data"
+  else printf '%s' "$data"; fi
+}
+# Only an explicit allowlist is reported; never dump the process environment.
+__conch_environment() {
+  local value ssh=0 container=0
+  [[ -n ${SSH_CONNECTION-} ]] && ssh=1
+  [[ -f /.dockerenv || -f /run/.containerenv ]] && container=1
+  local payload='conch-env;'
+  local separator=''
+  for value in "${USER-}" "${HOSTNAME-${HOST-}}" "$EUID" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "$ssh" "$container"; do
+    value=${value//\%/%25}; value=${value//;/%3B}
+    value=${value//$'\e'/%1B}; value=${value//$'\a'/%07}; value=${value//$'\n'/%0A}; value=${value//$'\r'/%0D}; value=${value//$'\t'/%09}
+    payload=$payload$separator$value
+    separator=';'
+  done
+  __conch_osc '\e]777;%s\a' "$payload"
+}

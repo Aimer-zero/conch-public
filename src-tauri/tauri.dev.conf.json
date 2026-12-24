@@ -1,0 +1,18 @@
+{
+  "identifier": "cc.conch.development",
+  "productName": "Conch Development",
+  "app": {
+    "windows": [{
+      "title": "Conch Development",
+      "width": 1440,
+      "height": 900,
+      "minWidth": 760,
+      "minHeight": 520,
+      "dragDropEnabled": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 20 },
+      "backgroundColor": "#101012"
+    }]
+  }
+}
