@@ -1,72 +1,121 @@
+<h1 align="center">
+  <img src="src-tauri/icons/conch.svg" width="56" height="56" align="absmiddle" alt=""> Conch
+</h1>
+
 <p align="center">
-  <img src="src-tauri/icons/conch.svg" width="72" height="72" alt="Conch">
+  <strong>SSH, Kubernetes, Docker, and databases in one desktop workspace.</strong>
 </p>
 
-# Conch 3.0
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Aimer-zero/conch-public/releases/tag/v3.0.0-rc.1">3.0 RC1</a> &nbsp;·&nbsp;
+  <a href="#try-it-offline">Try it offline</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Aimer-zero/conch-public/issues">Feedback</a>
+</p>
 
-**English** · [简体中文](README.zh-CN.md) · [Run from source](#run-from-source) · [MPL-2.0](LICENSE)
+<p align="center">
+  <a href="https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.1/Conch-3.0.0-rc.1-macos-arm64.zip"><strong>↓&nbsp;macOS&nbsp;ARM64</strong></a> &nbsp;
+  <a href="https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.1/Conch-3.0.0-rc.1-windows-x64-setup.exe"><strong>↓&nbsp;Windows&nbsp;x64</strong></a> &nbsp;
+  <a href="#run-from-source">Linux&nbsp;source</a>
+</p>
 
-Conch is a desktop workspace for operating servers, Kubernetes clusters, and databases on macOS, Windows, and Linux. Follow a slow request from a service to a database lock, inspect a pod restart, or compare files across servers in the same window.
+<p align="center">
+  <a href=".github/assets/conch-desktop-en.png">
+    <img src=".github/assets/conch-desktop-en.png" alt="The Conch desktop workspace with navigation, the login request timeline, and MySQL lock evidence." width="100%">
+  </a>
+  <br>
+  <sub>Slow Trace · Development preview</sub>
+</p>
 
-You can use the core tools without an AI account. To add an assistant, connect your own model or give an external client scoped access through MCP.
+> **Downloads are for 3.0.0-rc.1.** The screenshots show a newer waterfall layout. The Apple Silicon app has an ad hoc signature and has not been notarized. The Windows installer is unsigned. We checked its contents but have not tested installation on Windows. [Verify SHA-256](https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.1/SHA256SUMS.txt)
 
-## Investigate a slow login
+## Try it offline
 
-Open **AI Ops → Slow Trace → Load 800ms Sample**. The built-in sample works without a server, cluster, or model key.
+**Why did a login take 800 ms?** Try the built-in trace without a server connection or a model key.
 
-A login took 800 ms. A SQL query ran for over 10 seconds at the same time. Did it hold up the login?
+Open **AI Ops → Slow Trace → Load 800ms Sample**. In a narrow window, expand **System Triage** first.
 
-1. Select `UPDATE user_sessions` on the timeline. A row lock held up this operation for **737 ms**, about 92% of the request.
-2. Check concurrent SQL activity. The longer query has no matching trace ID. Timing alone cannot establish that it blocked this request.
-3. Return to the trace and inspect the table, index, and blocking transaction. On a live system, use that evidence to decide which connection to inspect next.
+The gateway spans the full 800 ms, but only 18 ms belong to the gateway itself. Select `UPDATE user_sessions` to see where **737 ms** went. The statement was waiting for a MySQL row lock. The panel on the right identifies the table, index, and blocking transaction.
 
-## Connect your environment
+Another query ran for 10.42 seconds during the same period. It has no matching trace ID. Timing alone cannot tell you whether it delayed this login.
 
-| Task | Where to start |
+<details>
+<summary>View the timing breakdown up close</summary>
+
+<p align="center">
+  <a href=".github/assets/waterfall-en.png">
+    <picture>
+      <source media="(max-width: 600px)" srcset=".github/assets/waterfall-en-compact.png">
+      <img src=".github/assets/waterfall-en.png" alt="Development preview of Slow Trace. The gateway spans 800 ms but accounts for just 18 ms itself. A MySQL row lock takes 737 ms, or 92.1% of the request." width="100%">
+    </picture>
+  </a>
+</p>
+
+</details>
+
+## Everyday tasks
+
+| Task | What to do in Conch |
 | --- | --- |
-| Work on a server | Create an SSH connection or import `~/.ssh/config`. Verify the host fingerprint, then compare files using split terminals and dual-pane SFTP. |
-| Investigate container restarts | Read Docker logs or select a Kubernetes cluster and namespace. Compare pod events and exit reasons with logs from the previous container. |
-| Inspect database activity | Connect to MySQL, PostgreSQL, SQLite, ClickHouse, MongoDB, or Redis. Query and diagnostic tools vary by engine. |
-| Trace a service failure | Compare HTTP probes, queue backlogs, logs, and metrics. Connect Prometheus, Loki, or Elasticsearch as needed. |
-| Check a fleet | Inspect a host group and compare outliers. For changes, configure a health check and rollback command, then verify the first host before proceeding. |
+| Check server configuration | Import `~/.ssh/config`, verify host fingerprints, and open split terminals. Compare and sync local and remote directories with dual-pane SFTP. |
+| Investigate a restart | Check pod events and exit reasons alongside logs from the previous container in Kubernetes. For Docker, open the container logs directly. |
+| Inspect a database or cache | Connect to MySQL, PostgreSQL, SQLite, ClickHouse, MongoDB, or Redis. Query and diagnostic tools vary by engine. |
+| Investigate a service outage | Compare HTTP probes, queue backlogs, logs, and metrics. Connect Prometheus, Loki, or Elasticsearch as needed. |
+| Check a group of servers | Compare results across hosts. For a rolling change, run it on one host and check its health before proceeding. |
+| Get remote help | Choose which SSH sessions or database connections to share, set a time limit, and allow read-only diagnostics. Disconnect at any time. |
 
-Cluster views depend on your permissions and installed controllers. Some actions require `kubectl` or Helm. Usage and cost views depend on available metrics and pricing data.
+Cluster views depend on your permissions and installed components. Some actions require `kubectl` or Helm. Usage and cost views depend on metrics or pricing data.
 
-## AI, MCP, and local data
+## AI and MCP
 
-- **Choose the scope first.** With MCP enabled, use `conch_inventory` to list authorized resources, `conch_group_triage` to inspect a host group, or `conch_system_triage` to investigate hosts, clusters, databases, and infrastructure together.
-- **Review the target.** Policy may allow read-only checks to run automatically. Before approving a change, check the host, cluster, namespace, and command. Use least-privilege accounts for the underlying connections.
-- **Protect local data.** Conch uses the system credential store or an encrypted local vault for secrets. Host metadata, history, and conversations may reside in unencrypted local SQLite databases.
-- **Check what you share.** Prompts, selected context, screenshots, and tool results may reach the model provider you configure. Review sensitive details, especially in images.
+The core tools work without AI. You can connect your own model or give an MCP client access to selected resources.
+
+The desktop MCP server starts manually by default. Initial access is read-only, change proposals are disabled, and production access requires a separate opt-in.
+
+<details>
+<summary>Diagnostic tools and data access</summary>
+
+- `conch_inventory` lists resources the client can access.
+- `conch_group_triage` checks a group of hosts in parallel and highlights outliers.
+- `conch_system_triage` checks hosts, clusters, databases, and infrastructure together.
+
+Before approving changes, check the target environment, resources, and command. Conch stores credentials in the system credential store or an encrypted local vault. Host details, history, and conversations may reside in an unencrypted local SQLite database.
+
+When you use a model, prompts, selected context, screenshots, and tool results may go to your model provider. Check for sensitive information before sharing.
+
+</details>
 
 ## Run from source
 
-Install Node.js 22.12 or later, pnpm 10.18.3, stable Rust, and the [Tauri 2 prerequisites for your platform](https://v2.tauri.app/start/prerequisites/). From the repository root, run the following commands.
+Install Node.js 22.12 or later, pnpm 10.18.3, stable Rust, and the [Tauri 2 prerequisites for your platform](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
+git clone https://github.com/Aimer-zero/conch-public.git
+cd conch-public
 pnpm install --frozen-lockfile
 pnpm desktop:dev
 ```
 
-**Conch Development** uses a separate application identifier, database, and credential namespace from the installed release. The `pnpm dev` command starts only the frontend. Desktop features such as SSH need the Rust backend.
+**Conch Development** uses a separate application identifier, database, and credential store. The `pnpm dev` command starts only the frontend. Desktop features like SSH need the Rust backend.
 
 <details>
-<summary>Check the source and build the frontend</summary>
+<summary>Check the code and build the desktop app</summary>
 
 ```bash
 pnpm check
 pnpm build
 cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+pnpm tauri build
 ```
 
-The frontend build writes to `dist/`. Run `pnpm tauri build` to build the desktop app locally. To build the standalone remote assistance binaries, run `./scripts/build-assist-bins.sh` in a Bash environment.
+The frontend build goes into `dist/`. To build the remote assistance tools separately, run `./scripts/build-assist-bins.sh` in Bash.
 
 </details>
 
 ## License
 
+Conch is available under the [Mozilla Public License 2.0](LICENSE). Third-party components retain their own licenses.
+
+When distributing executables, tell recipients how to obtain the corresponding MPL-covered source, including your modifications to those files. See [MPL section 3](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities).
+
 Copyright 2026 Conch Contributors
-
-Conch source code is available under the [Mozilla Public License 2.0](LICENSE) (`MPL-2.0`). Third-party components retain their respective licenses.
-
-When distributing an executable, tell recipients how to obtain the corresponding MPL-covered source, including changes to those files. See [Section 3 of the MPL](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities).
