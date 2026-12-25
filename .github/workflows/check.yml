@@ -41,17 +41,21 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
       - name: Ensure frontendDist directory exists for tauri::generate_context!
+        id: prepare
         run: |
           mkdir -p dist
           # The headless MCP test does not render a webview; an index fixture is enough.
           printf '<!doctype html><title>Conch MCP smoke fixture</title>\n' > dist/index.html
       - name: Clippy
         run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+      # Keep strict Clippy as a failing check, but still collect independent test evidence.
       - name: MCP tool and safety regression tests
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           cargo test --locked --lib --manifest-path src-tauri/Cargo.toml mcp::tools::tests
           cargo test --locked --lib --manifest-path src-tauri/Cargo.toml infra_mcp::tests
       - name: Headless MCP protocol smoke test (isolated data)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           cargo build --locked --bin conch --manifest-path src-tauri/Cargo.toml
           python3 scripts/check-mcp.py --stdio src-tauri/target/debug/conch
