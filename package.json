@@ -17,7 +17,8 @@
     "lint": "biome lint src vite.config.ts",
     "format": "biome format --write src vite.config.ts",
     "format:check": "biome format src vite.config.ts",
-    "check": "biome check src vite.config.ts"
+    "check": "biome check src vite.config.ts",
+    "test:mcp-config": "node --experimental-strip-types --test scripts/test-mcp-client-config.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

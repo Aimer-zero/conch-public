@@ -55,6 +55,9 @@ fixtures/
 tests.rs
 test_*.py
 /scripts/test-*
+# Public MCP regression tests required by Source checks.
+!/scripts/test-mcp-client-config.mjs
+!/scripts/test_mcp_smoke.py
 /scripts/qa-*
 *.md
 !/README.md

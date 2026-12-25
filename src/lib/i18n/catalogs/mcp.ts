@@ -110,6 +110,8 @@ export const mcpCatalog: MessageCatalog = {
     "mcp.noExternalMcpServersConfigured": "尚未接入任何外部 MCP 服务器",
     "mcp.offByDefaultDesktopApproval": "默认关闭 · 需桌面人工确认",
     "mcp.oneClickExternalClientSetup": "外部客户端一键接入",
+    "mcp.clientSetupVerifyHint":
+      "复制后请合并到对应客户端配置（不要覆盖其他服务器），重新连接并检查 conch_inventory 是否可调用；本机 HTTP 地址只能从可访问该本机的客户端使用。配置含访问令牌，请勿分享。",
     "mcp.passThroughEnvVarNames": "透传环境变量名（选填，仅存名称）",
     "mcp.pleaseEnterAnExternalMcp": "请填写外部 MCP 服务器名称",
     "mcp.portMustBeAnInteger": "端口必须为 1024–65535 之间的整数",
@@ -286,6 +288,8 @@ export const mcpCatalog: MessageCatalog = {
     "mcp.noExternalMcpServersConfigured": "No external MCP servers configured",
     "mcp.offByDefaultDesktopApproval": "Off by default · Desktop approval required",
     "mcp.oneClickExternalClientSetup": "One-Click External Client Setup",
+    "mcp.clientSetupVerifyHint":
+      "Merge into your client configuration without replacing other servers, reconnect, and check that conch_inventory is callable. A local HTTP address only works from a client that can reach this machine. The config contains a bearer token; do not share it.",
     "mcp.passThroughEnvVarNames": "Pass-through env var names (optional, names only)",
     "mcp.pleaseEnterAnExternalMcp": "Please enter an external MCP server name",
     "mcp.portMustBeAnInteger": "Port must be an integer between 1024 and 65535",

@@ -22,6 +22,7 @@ import {
 import { ipc, type McpLogEntry } from "../../lib/ipc";
 import { errMsg } from "../../lib/error";
 import { useI18n } from "../../lib/i18n";
+import { buildClientSnippet, type ClientTab } from "../../lib/mcpClientConfig";
 import {
   DEFAULT_ALLOWED_ENVS,
   mcpSetPolicy,
@@ -34,11 +35,22 @@ import { Select } from "../Select";
 import { McpClientPanel } from "./McpClientPanel";
 
 type McpSubTab = "server" | "client";
-type ClientTab = "claude" | "cursor" | "generic" | "headless" | "stdio";
+// Keep the existing export for consumers of the settings component.
+export { buildClientSnippet } from "../../lib/mcpClientConfig";
 
 const secondaryBtnCls = "ui-btn ui-btn-secondary";
 
 const READONLY_TOOLS = [
+  {
+    name: "conch_inventory",
+    desc: "发现已授权资产及连接",
+    descEn: "Discover authorized assets & connections",
+  },
+  {
+    name: "conch_trace_diagnose",
+    desc: "按 Trace ID 定位慢请求",
+    descEn: "Diagnose slow requests by trace ID",
+  },
   { name: "conch_system_triage", desc: "全栈跨层智能诊断", descEn: "Cross-layer system triage" },
   { name: "conch_service_topology", desc: "自动发现服务依赖拓扑", descEn: "Auto-discover service topology" },
   { name: "conch_search_logs", desc: "跨机日志聚合与堆栈折叠", descEn: "Log search & stacktrace folding" },
@@ -85,7 +97,11 @@ const READONLY_TOOLS = [
     desc: "查看表结构或集合字段",
     descEn: "Inspect table or collection schema",
   },
-  { name: "conch_db_query", desc: "严格只读 SQL 查询（自动脱敏）", descEn: "Strict read-only SQL query" },
+  {
+    name: "conch_db_query",
+    desc: "只读 SQL / MongoDB JSON 查询（自动脱敏）",
+    descEn: "Read-only SQL / MongoDB JSON query",
+  },
   {
     name: "conch_db_inspect",
     desc: "DBA 锁/死锁/慢 SQL/复制/结构对比",
@@ -95,6 +111,11 @@ const READONLY_TOOLS = [
   { name: "conch_redis_scan_keys", desc: "非阻塞 SCAN 扫描 Key", descEn: "Non-blocking Redis SCAN" },
   { name: "conch_redis_get_key", desc: "读取 Key 类型/TTL/值", descEn: "Inspect Redis key & TTL" },
   { name: "conch_redis_query", desc: "只读 Redis 诊断命令", descEn: "Read-only Redis diagnostics" },
+  {
+    name: "conch_mq_inspect",
+    desc: "消息队列 / RabbitMQ 只读统计",
+    descEn: "Message queue / RabbitMQ read-only stats",
+  },
 ];
 
 const UI_COOPERATIVE_TOOLS = [
@@ -200,72 +221,6 @@ const PROPOSAL_TIMEOUT_OPTIONS = [
   { value: "180", label: "180 秒", labelEn: "180s" },
   { value: "300", label: "300 秒", labelEn: "300s" },
 ];
-
-export function buildClientSnippet(tab: ClientTab, url: string, token: string): string {
-  const safeUrl = url || "http://127.0.0.1:38921/mcp";
-  const safeTok = token || "<YOUR_CONCH_MCP_TOKEN>";
-  switch (tab) {
-    case "claude":
-      return `claude mcp add --transport http conch ${safeUrl} --header "Authorization: Bearer ${safeTok}"`;
-    case "cursor":
-      return JSON.stringify(
-        {
-          mcpServers: {
-            conch: {
-              url: safeUrl,
-              headers: {
-                Authorization: `Bearer ${safeTok}`,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      );
-    case "generic":
-      return JSON.stringify(
-        {
-          servers: {
-            conch: {
-              type: "http",
-              url: safeUrl,
-              headers: {
-                Authorization: `Bearer ${safeTok}`,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      );
-    case "headless":
-      return JSON.stringify(
-        {
-          mcpServers: {
-            conch: {
-              command: "/Applications/Conch.app/Contents/MacOS/conch",
-              args: ["mcp-serve"],
-            },
-          },
-        },
-        null,
-        2,
-      );
-    case "stdio":
-      return JSON.stringify(
-        {
-          mcpServers: {
-            conch: {
-              command: "npx",
-              args: ["-y", "mcp-remote", safeUrl, "--header", `Authorization: Bearer ${safeTok}`],
-            },
-          },
-        },
-        null,
-        2,
-      );
-  }
-}
 
 export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void } = {}) {
   const { t, en } = useI18n();
@@ -866,7 +821,7 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
-                className="inline-flex gap-0.5 rounded-md border border-edge bg-bg p-0.5"
+                className="inline-flex flex-wrap gap-0.5 rounded-md border border-edge bg-bg p-0.5"
                 role="tablist"
                 aria-label={t("mcp.clientType")}
               >
@@ -874,7 +829,9 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
                   [
                     { id: "claude", label: "Claude Code" },
                     { id: "cursor", label: "Cursor" },
-                    { id: "generic", label: "Codex / HTTP" },
+                    { id: "codex", label: "Codex / TOML" },
+                    { id: "gemini", label: "Gemini CLI" },
+                    { id: "generic", label: "VS Code / HTTP" },
                     { id: "headless", label: t("mcp.headlessCli") },
                     { id: "stdio", label: t("mcp.stdioBridge") },
                   ] as { id: ClientTab; label: string }[]
@@ -913,6 +870,7 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
             <pre className="overflow-x-auto rounded-md border border-edge bg-bg p-3.5 font-mono text-[11px] leading-5 text-neutral-200">
               {previewSnippet}
             </pre>
+            <p className="text-[11px] leading-5 text-weak">{t("mcp.clientSetupVerifyHint")}</p>
           </section>
 
           {/* 4. Exposed Tools (collapsed by default to keep settings scannable) */}

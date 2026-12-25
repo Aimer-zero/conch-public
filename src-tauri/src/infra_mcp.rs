@@ -24,6 +24,17 @@ pub const INFRA_SERVER_ID: &str = "conch-infra";
 pub const INFRA_SERVER_NAME: &str = "Conch Infra";
 const MAX_OUTPUT_BYTES: usize = 28 * 1024;
 
+// RabbitMQ Management API message retrieval uses POST and changes queue
+// state even when messages are requeued. Do not expose it via a read-only tool.
+fn ensure_readonly_mq_section(kind: &str, section: &str) -> Result<(), String> {
+    if section == "sample"
+        && matches!(kind.trim().to_ascii_lowercase().as_str(), "rabbitmq" | "amqp")
+    {
+        return Err("RabbitMQ message sampling changes queue state and is not available in read-only MCP; use overview, topics or groups. / RabbitMQ 消息采样会改变队列状态，只读 MCP 不允许此操作。".into());
+    }
+    Ok(())
+}
+
 fn cap_and_redact(raw: &str) -> String {
     let scrubbed = redact_sensitive(raw);
     if scrubbed.len() <= MAX_OUTPUT_BYTES {
@@ -134,7 +145,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "conch_mq_inspect",
-            "description": "只读检视 Conch 已配置的消息队列（Kafka/Redpanda/RabbitMQ/NATS JetStream）：列出连接、集群概览、Topic/Queue/Stream、消费者组 Lag 或无损采样消息。",
+            "description": "Read-only broker diagnostics (RabbitMQ, Kafka/Redpanda, NATS JetStream): list connections, queue backlog, ready/unacked and consumer counts. 只读检视集群概览、队列与消费者组。RabbitMQ 消息采样会改变队列状态，因此此工具不允许 RabbitMQ section=sample；仅支持其他已有采样实现。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -512,6 +523,7 @@ async fn execute_infra_tool_inner(
                 return Err(auth.denial_reason_for_env(&found.name, &found.env_tag));
             }
             let section = args.get("section").and_then(Value::as_str).unwrap_or("overview");
+            ensure_readonly_mq_section(&found.kind, section)?;
             let topic = args.get("topic").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
             let limit = args.get("limit").and_then(Value::as_u64).map(|v| (v as usize).clamp(1, 30));
             let text = match section {
@@ -712,5 +724,21 @@ pub(crate) async fn dispatch_mcp_server_tool(
             let blocked = final_err.contains("不在 MCP 允许白名单") || final_err.contains("只读");
             Err(("-".into(), name.into(), blocked, final_err))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_readonly_mq_section;
+
+    #[test]
+    fn rabbitmq_sampling_is_rejected_before_any_broker_request() {
+        for kind in ["rabbitmq", "AMQP", " RabbitMQ "] {
+            assert!(ensure_readonly_mq_section(kind, "sample").is_err());
+            for section in ["overview", "topics", "groups"] {
+                assert!(ensure_readonly_mq_section(kind, section).is_ok());
+            }
+        }
+        assert!(ensure_readonly_mq_section("kafka", "sample").is_ok());
     }
 }
