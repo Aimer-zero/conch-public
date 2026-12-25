@@ -14,6 +14,25 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
+// The same workflow guidance is sent to every client through the MCP handshake.
+// Clients choose their own tools; this is guidance, never an authorization grant.
+const SERVER_INSTRUCTIONS: &str = concat!(
+    "Conch local operations MCP server. For an authorized infrastructure incident ",
+    "(API latency, server/Kubernetes/Docker errors, MongoDB, Redis or RabbitMQ issues), ",
+    "call conch_inventory first to identify available, authorized assets and scope. ",
+    "Use conch_system_triage for cross-layer incidents (set deep_diagnosis only when needed), ",
+    "or conch_trace_diagnose for a particular slow/failed trace. ",
+    "For missing evidence, use conch_db_connections and conch_db_query (SQL or MongoDB JSON), ",
+    "conch_redis_query, conch_mq_inspect (queue statistics), or relevant logs/metrics tools. ",
+    "Prefer these scoped tools to generic shell or computer interaction when they can answer the question. ",
+    "If a tool returns an unavailable, unconfigured or denied result, report the evidence gap; ",
+    "do not bypass the scope or invent data. Use another authorized method only if necessary. ",
+    "Return evidence-backed cause candidates and uncertainty. ",
+    "Conch enforces environment scope, read-only inspection defaults, opt-in human-approved ",
+    "change proposals, redacted MCP Resources & SRE Prompts, and local SQLite auditing. ",
+    "For Remote Assist, discover shared nodes with conch_assist_nodes, use conch_assist_inspect ",
+    "for observations and conch_assist_desktop only for explicitly authorized desktop input."
+);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -548,7 +567,7 @@ pub(crate) async fn dispatch_rpc_value(
                     "name": "conch",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "Conch local MCP 2.0 operations server. Enforces environment scope whitelists, read-only inspection defaults, opt-in human-approved change proposals, redacted MCP Resources & SRE Prompts, and local SQLite auditing. For Remote Assist, discover shared nodes with conch_assist_nodes, then use conch_assist_inspect for observations and conch_assist_desktop for explicitly authorized desktop input."
+                "instructions": SERVER_INSTRUCTIONS
             }
         }),
         "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),

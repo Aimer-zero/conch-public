@@ -330,6 +330,14 @@ pub fn tool_definitions_for_config(cfg: &McpConfig) -> Vec<Value> {
     if cfg.allow_proposals {
         defs.extend(proposals::proposal_tool_definitions());
     }
+    // Stable discovery order: surface the three existing, high-level diagnostic tools
+    // first without removing or renaming any of the more granular tools.
+    defs.sort_by_key(|def| match def.get("name").and_then(Value::as_str) {
+        Some("conch_inventory") => 0,
+        Some("conch_system_triage") => 1,
+        Some("conch_trace_diagnose") => 2,
+        _ => 3,
+    });
     defs
 }
 
@@ -731,5 +739,50 @@ async fn dispatch(
             true,
             format!("未知工具：{other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readonly_discovery_prioritizes_diagnostics_and_preserves_data_sources() {
+        let defs = tool_definitions_for_config(&McpConfig::default());
+        let names: Vec<_> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert_eq!(
+            &names[..3],
+            &["conch_inventory", "conch_system_triage", "conch_trace_diagnose"]
+        );
+        for name in [
+            "conch_db_connections",
+            "conch_db_query",
+            "conch_redis_query",
+            "conch_mq_inspect",
+        ] {
+            assert_eq!(
+                names.iter().filter(|n| **n == name).count(),
+                1,
+                "missing or duplicate {name}"
+            );
+        }
+        for name in ["conch_exec", "conch_db_execute", "conch_redis_execute"] {
+            assert!(!names.contains(&name), "read-only discovery exposed {name}");
+        }
+    }
+
+    #[test]
+    fn full_mode_preserves_existing_write_tool_discovery() {
+        let cfg = McpConfig {
+            access_level: "full".into(),
+            ..McpConfig::default()
+        };
+        let defs = tool_definitions_for_config(&cfg);
+        for name in ["conch_exec", "conch_db_execute", "conch_redis_execute"] {
+            assert!(
+                defs.iter().any(|d| d["name"].as_str() == Some(name)),
+                "missing {name}"
+            );
+        }
     }
 }

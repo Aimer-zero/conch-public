@@ -434,7 +434,8 @@ pub(super) fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "conch_db_connections",
-            "description": "列出当前符合 MCP 作用域与连接策略的数据库（MySQL/PostgreSQL/SQLite/ClickHouse/MongoDB/Redis）连接（不含密码或敏感路径）。",
+            "annotations": { "title": "List authorized database connections", "readOnlyHint": true },
+            "description": "List authorized data-source connections before querying MongoDB, Redis or SQL databases. 列出当前符合 MCP 作用域与连接策略的数据库（MySQL/PostgreSQL/SQLite/ClickHouse/MongoDB/Redis）连接（不含密码或敏感路径）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -482,7 +483,8 @@ pub(super) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "conch_db_query",
-            "description": "在指定连接上执行严格只读查询：SQL（MySQL/PostgreSQL/SQLite/ClickHouse）仅允许单条 SELECT/SHOW/DESCRIBE/EXPLAIN/WITH；MongoDB 接受只读 JSON 命令（如 {\"find\":\"orders\",\"filter\":{\"status\":\"paid\"},\"limit\":20} 或 {\"dbStats\":1}）。自动阻断写入、多语句注入、$where/$function 与高危函数，并自动脱敏密码/Token 字段。",
+            "annotations": { "title": "Read-only SQL or MongoDB query", "readOnlyHint": true },
+            "description": "Read-only SQL or MongoDB JSON command using a discovered connection ID; use conch_redis_query for Redis. 在指定连接上执行严格只读查询：SQL（MySQL/PostgreSQL/SQLite/ClickHouse）仅允许单条 SELECT/SHOW/DESCRIBE/EXPLAIN/WITH；MongoDB 接受只读 JSON 命令（如 {\"find\":\"orders\",\"filter\":{\"status\":\"paid\"},\"limit\":20} 或 {\"dbStats\":1}）。自动阻断写入、多语句注入、$where/$function 与高危函数，并自动脱敏密码/Token 字段。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -539,7 +541,8 @@ pub(super) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "conch_redis_query",
-            "description": "在指定 Redis 连接上执行严格只读排查命令（如 INFO memory、SLOWLOG GET 10、MEMORY USAGE key、TTL key、GET/HGETALL/LRANGE/ZRANGE；禁止写入、KEYS、CONFIG、ACL、EVAL）。",
+            "annotations": { "title": "Read-only Redis diagnostics", "readOnlyHint": true },
+            "description": "Read-only Redis diagnostics (memory, latency, slow log, replication or selected keys); use an authorized Redis connection ID. 在指定 Redis 连接上执行严格只读排查命令（如 INFO memory、SLOWLOG GET 10、MEMORY USAGE key、TTL key、GET/HGETALL/LRANGE/ZRANGE；禁止写入、KEYS、CONFIG、ACL、EVAL）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {

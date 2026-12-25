@@ -85,6 +85,24 @@ When you use a model, prompts, selected context, screenshots, and tool results m
 
 </details>
 
+### Connect an external AI agent and verify MCP
+
+These setup improvements apply to the current source/development build, not the previously published RC1 installer.
+
+In **Settings → MCP → External client setup**, select the actual client format: Codex (TOML), Claude Code (POSIX CLI command), Cursor (JSON), Gemini CLI (Streamable HTTP JSON) or VS Code (JSON). Merge the generated entry into your existing client configuration and reconnect. Do not overwrite other MCP servers or share the bearer token. Headless and stdio bridge examples are also available; adjust executable paths for your OS. A loopback address is only reachable from a client running on, or explicitly connected to, this machine.
+
+To verify connection, tool discovery and read-only calls independently of any model, run from the source checkout with Python 3.11+:
+
+```bash
+python3 scripts/check-mcp.py --url http://127.0.0.1:38921/mcp
+```
+
+The script prompts for the bearer token (or reads `CONCH_MCP_TOKEN`), checks initialize, tools/list, inventory, database and MQ connection lists and a deliberately incomplete query. It does not print credentials or connection data, query records, execute shell commands or sample messages. For CI or local tests with an existing headless build, `python3 scripts/check-mcp.py --stdio /path/to/conch` uses an isolated temporary data directory and read-only mode.
+
+Once connected, ask an agent to use `conch_inventory` to identify authorized assets, then `conch_system_triage` (a cross-layer incident) or `conch_trace_diagnose` (a particular slow request). MongoDB uses `conch_db_query` with read-only JSON, Redis uses `conch_redis_query`, and RabbitMQ uses `conch_mq_inspect` for statistics. RabbitMQ message retrieval changes queue state even when requeued, so message sampling is not exposed by this read-only MCP path.
+
+Tool choice depends on the client. Compare the server logs for an explicit MCP call and a fresh-session natural-language incident prompt. A successful protocol smoke test is not a claim of live diagnosis accuracy or testing every client.
+
 ## Run from source
 
 Install Node.js 22.12 or later, pnpm 10.18.3, stable Rust, and the [Tauri 2 prerequisites for your platform](https://v2.tauri.app/start/prerequisites/).

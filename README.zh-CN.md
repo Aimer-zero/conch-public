@@ -85,6 +85,24 @@
 
 </details>
 
+### 接入外部 AI 并验证 MCP
+
+以下接入改进适用于当前源码开发版，尚不包含在已发布的 RC1 安装包中。
+
+打开「设置 → MCP → 外部客户端一键接入」，选择对应格式：Codex（TOML）、Claude Code（POSIX 命令）、Cursor（JSON）、Gemini CLI（Streamable HTTP JSON）或 VS Code（JSON）。将生成的配置合并到客户端已有配置，再重新连接。不要覆盖其他 MCP 服务器或分享 Bearer Token。也支持 Headless 和 stdio 桥接示例，按操作系统调整可执行文件路径。本机回环地址只能由能够访问该电脑的客户端连接。
+
+在源码目录使用 Python 3.11+，无需模型即可检查连接、工具发现与只读调用：
+
+```bash
+python3 scripts/check-mcp.py --url http://127.0.0.1:38921/mcp
+```
+
+脚本会安全提示输入令牌（或读取环境变量 `CONCH_MCP_TOKEN`），检查 initialize、工具列表、资产目录、数据库及 MQ 连接列表，以及缺少必要参数的查询是否被拒绝。不会打印凭据或连接数据，不会查询业务记录、执行 Shell 命令或采样消息。如已构建 headless 可执行程序，可运行 `python3 scripts/check-mcp.py --stdio /path/to/conch`，使用隔离临时目录和只读权限，不读写常用应用数据。
+
+连接后建议先通过 `conch_inventory` 发现资产，再使用 `conch_system_triage` 排查跨层故障，或 `conch_trace_diagnose` 追踪具体慢请求。MongoDB 使用 `conch_db_query` 的只读 JSON 接口，Redis 使用 `conch_redis_query`，RabbitMQ 使用 `conch_mq_inspect` 查看队列统计。RabbitMQ 消息读取后重新入队仍会改变队列状态，因此只读 MCP 不允许对其采样消息。
+
+外部 AI 如何选择工具取决于客户端。可对比一次显式 MCP 调用与新会话自然语言故障排查时的 Conch 调用日志。协议自检通过不代表已经验证真实故障诊断准确率或所有客户端。
+
 ## 从源码运行
 
 准备 Node.js 22.12 或更高版本、pnpm 10.18.3、稳定版 Rust 和对应平台的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)。
