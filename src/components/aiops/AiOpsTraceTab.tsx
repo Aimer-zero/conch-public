@@ -20,6 +20,7 @@ import {
   type TopologyQueryReport,
   type TraceDiagnoseReport,
   type TraceSpanNode,
+  type ReleaseAlignmentItem,
 } from "../../lib/opsEngineIpc";
 import { useI18nStore } from "../../lib/i18n";
 import { useToastStore } from "../../stores/toast";
@@ -259,7 +260,8 @@ export function AiOpsTraceTab({
     }
   }, [autoSampleToken]);
 
-  const totalDur = Math.max(report?.totalDurationMs ?? 0, 1);
+  const bottleneck = report?.rootCauses[0];
+  const bottleneckSpan = report?.spans.find((span) => span.spanId === bottleneck?.spanId);
   const hasNoTraceData = Boolean(report && (report.status === "no_data" || report.spans.length === 0));
 
   return (
@@ -480,14 +482,17 @@ export function AiOpsTraceTab({
 
             <div className="min-w-0 rounded-xl border border-edge bg-panel px-3.5 py-2.5">
               <div className="text-[11px] text-weak">{t("aiops.traceTopBottleneck")}</div>
-              {report.rootCauses[0] ? (
+              {bottleneck ? (
                 <div className="mt-1">
                   <div className="truncate text-xs font-medium text-neutral-100">
-                    {report.rootCauses[0].service} · {report.rootCauses[0].attributionMs.toFixed(0)} ms (
-                    {report.rootCauses[0].sharePct.toFixed(1)}%)
+                    {bottleneck.service} · {bottleneck.attributionMs.toFixed(0)} ms (
+                    {bottleneck.sharePct.toFixed(1)}%)
                   </div>
-                  <div className="truncate font-mono text-[10.5px] text-weak">
-                    {report.rootCauses[0].evidenceSummary}
+                  <div
+                    className="truncate font-mono text-[10.5px] text-weak"
+                    title={bottleneck.evidenceSummary}
+                  >
+                    {bottleneckSpan?.dbWaitEvent || bottleneck.evidenceSummary}
                   </div>
                 </div>
               ) : (
@@ -515,9 +520,7 @@ export function AiOpsTraceTab({
                       </span>
                     )}
                   </div>
-                  <div className="truncate text-[10.5px] text-weak">
-                    {report.releaseAlignments[0].summary}
-                  </div>
+                  <ReleaseTiming release={report.releaseAlignments[0]} />
                 </div>
               ) : (
                 <div className="mt-1 text-xs text-weak">—</div>
@@ -526,81 +529,30 @@ export function AiOpsTraceTab({
           </div>
 
           {/* Waterfall + Evidence Inspector */}
-          <div className="grid min-h-[260px] grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,1fr)]">
-            <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-edge bg-panel p-3">
-              <div className="mb-2 flex items-center justify-between text-xs font-medium text-neutral-100">
-                <span>{t("aiops.traceWaterfall")}</span>
-                <span className="shrink-0 font-mono text-[10.5px] text-weak">
-                  {report.spans.length} spans
-                </span>
+          <div className="grid shrink-0 grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,1fr)]">
+            {hasNoTraceData ? (
+              <div
+                data-testid="trace-no-data-banner"
+                className="flex items-start gap-2 rounded-lg border border-warn/35 bg-warn/[0.06] px-3 py-2.5 text-xs text-warn"
+              >
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <div className="space-y-1">
+                  <div className="font-medium">{t("aiops.traceNoData")}</div>
+                  <p className="text-[11px] text-neutral-300">
+                    {report.summary || t("aiops.traceNoDataHint")}
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1.5 overflow-y-auto">
-                {hasNoTraceData && (
-                  <div
-                    data-testid="trace-no-data-banner"
-                    className="flex items-start gap-2 rounded-lg border border-warn/35 bg-warn/[0.06] px-3 py-2.5 text-xs text-warn"
-                  >
-                    <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                    <div className="space-y-1">
-                      <div className="font-medium">{t("aiops.traceNoData")}</div>
-                      <p className="text-[11px] text-neutral-300">
-                        {report.summary || t("aiops.traceNoDataHint")}
-                      </p>
-                    </div>
-                  </div>
-                )}
-                {report.spans.map((sp) => {
-                  const leftPct = Math.min(96, (sp.startOffsetMs / totalDur) * 100);
-                  const widthPct = Math.max(2, Math.min(100 - leftPct, (sp.durationMs / totalDur) * 100));
-                  const active = selectedSpan?.spanId === sp.spanId;
-                  const barColor =
-                    sp.status === "error"
-                      ? "bg-danger"
-                      : sp.isCriticalBottleneck
-                        ? "bg-warn"
-                        : "bg-neutral-400";
-                  return (
-                    <button
-                      key={sp.spanId}
-                      type="button"
-                      data-testid={`trace-span-${sp.spanId}`}
-                      onClick={() => setSelectedSpanId(sp.spanId)}
-                      className={`grid w-full grid-cols-[minmax(120px,1fr)_minmax(110px,1.15fr)_74px] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
-                        active
-                          ? "border-white/25 bg-white/[0.08]"
-                          : "border-transparent bg-bg/50 hover:border-edge hover:bg-bg"
-                      }`}
-                    >
-                      <div className="min-w-0" style={{ paddingLeft: `${Math.min(sp.depth, 4) * 12}px` }}>
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="shrink-0 rounded border border-edge bg-panel px-1 py-0.5 font-mono text-[9.5px] uppercase text-weak">
-                            {sp.layer}
-                          </span>
-                          <span className="truncate text-xs font-medium text-neutral-100">{sp.service}</span>
-                        </div>
-                        <div className="truncate font-mono text-[10.5px] text-weak">{sp.operation}</div>
-                      </div>
-                      <div className="relative h-4 rounded bg-bg">
-                        <div
-                          className={`absolute top-1 h-2 rounded ${barColor}`}
-                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        />
-                      </div>
-                      <div className="text-right font-mono text-[11px] tabular-nums">
-                        <div className={sp.isCriticalBottleneck ? "text-warn" : "text-neutral-200"}>
-                          {sp.selfMs.toFixed(0)}ms
-                        </div>
-                        <div className="text-[10px] text-weak">{sp.sharePct.toFixed(1)}%</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+            ) : (
+              <TraceWaterfall
+                report={report}
+                selectedId={selectedSpan?.spanId}
+                onSelect={setSelectedSpanId}
+              />
+            )}
             <div
               data-testid="trace-evidence-inspector"
-              className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-edge bg-panel p-3"
+              className="flex min-w-0 flex-col self-stretch overflow-hidden rounded-xl border border-edge bg-panel p-3"
             >
               <div className="mb-2 flex items-center justify-between gap-2 text-xs font-medium text-neutral-100">
                 <span className="truncate">{t("aiops.traceEvidence")}</span>
@@ -639,13 +591,13 @@ export function AiOpsTraceTab({
                       ) : (
                         <CheckCircle2 size={12} />
                       )}
-                      {selectedSpan.durationMs.toFixed(1)}ms
+                      {Number(selectedSpan.durationMs.toFixed(1))} ms
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 rounded-lg border border-edge bg-bg p-2 font-mono text-[10.5px]">
                     <div>
                       <span className="text-weak">{t("aiops.traceSelfTime")}: </span>
-                      <span className="text-neutral-100">{selectedSpan.selfMs.toFixed(1)}ms</span>
+                      <span className="text-neutral-100">{Number(selectedSpan.selfMs.toFixed(1))} ms</span>
                     </div>
                     <div>
                       <span className="text-weak">{t("aiops.traceSharePct")}: </span>
@@ -676,12 +628,12 @@ export function AiOpsTraceTab({
                     )}
                   </div>
                   {selectedSpan.sqlStatement && (
-                    <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-edge bg-bg p-2 font-mono text-[10.5px] text-neutral-200">
+                    <pre className="overflow-x-auto whitespace-pre-wrap wrap-anywhere text-balance rounded-lg border border-edge bg-bg p-2 font-mono text-[10.5px] text-neutral-200">
                       {selectedSpan.sqlStatement}
                     </pre>
                   )}
                   {selectedSpan.evidence && (
-                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-edge bg-bg p-2 font-mono text-[10.5px] text-neutral-300">
+                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere text-balance rounded-lg border border-edge bg-bg p-2 font-mono text-[10.5px] text-neutral-300">
                       {selectedSpan.evidence}
                     </pre>
                   )}
@@ -831,6 +783,170 @@ export function AiOpsTraceTab({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function ReleaseTiming({ release }: { release: ReleaseAlignmentItem }) {
+  const t = useI18nStore((state) => state.t);
+  const delta = release.deltaBeforeTraceSecs;
+  let label = release.summary;
+  if (delta != null) {
+    const seconds = Math.abs(delta);
+    const offset =
+      seconds < 60
+        ? `${seconds} s`
+        : seconds < 3600
+          ? `${Math.floor(seconds / 60)} min`
+          : `${(seconds / 3600).toFixed(1)} h`;
+    label = delta >= 0 ? t("aiops.traceReleaseBefore", { offset }) : t("aiops.traceReleaseAfter", { offset });
+  }
+  return (
+    <div className="truncate text-[10.5px] text-weak" title={release.summary}>
+      {label}
+    </div>
+  );
+}
+
+const TRACE_COLUMNS =
+  "grid grid-cols-[minmax(0,1fr)_64px_64px_54px] items-center gap-x-2 gap-y-1 px-2 @[620px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_64px_64px_54px]";
+
+function TraceTimeline({
+  span,
+  childSpans,
+  totalMs,
+}: {
+  span: TraceSpanNode;
+  childSpans: TraceSpanNode[];
+  totalMs: number;
+}) {
+  const color =
+    span.status === "error" ? "bg-danger" : span.isCriticalBottleneck ? "bg-warn" : "bg-neutral-300";
+  // 按真实起止时间绘制，不放大短调用。子调用覆盖区使用同一不透明底色，重叠时也只遮一次。
+  const toPercent = (ms: number, duration = totalMs) => `${(ms / duration) * 100}%`;
+  return (
+    <span
+      aria-hidden="true"
+      className="relative col-span-full row-start-3 h-2 overflow-hidden rounded-sm bg-bg @[620px]:col-span-1 @[620px]:col-start-2 @[620px]:row-start-1"
+    >
+      <span
+        className={`absolute inset-y-0 overflow-hidden rounded-sm ${color}`}
+        style={{ left: toPercent(span.startOffsetMs), width: toPercent(span.durationMs) }}
+      >
+        {span.durationMs > 0 &&
+          childSpans.map((child) => (
+            <span
+              key={child.spanId}
+              className="absolute inset-y-0 border-y-[3px] border-bg bg-neutral-600"
+              style={{
+                left: toPercent(child.startOffsetMs - span.startOffsetMs, span.durationMs),
+                width: toPercent(child.durationMs, span.durationMs),
+              }}
+            />
+          ))}
+      </span>
+    </span>
+  );
+}
+
+function TraceWaterfall({
+  report,
+  selectedId,
+  onSelect,
+}: {
+  report: TraceDiagnoseReport;
+  selectedId?: string;
+  onSelect: (id: string) => void;
+}) {
+  const t = useI18nStore((state) => state.t);
+  const childrenByParent = useMemo(() => {
+    const groups = new Map<string, TraceSpanNode[]>();
+    for (const span of report.spans) {
+      if (!span.parentSpanId) continue;
+      const group = groups.get(span.parentSpanId);
+      if (group) group.push(span);
+      else groups.set(span.parentSpanId, [span]);
+    }
+    return groups;
+  }, [report.spans]);
+  const totalMs = report.totalDurationMs > 0 ? report.totalDurationMs : 1;
+  return (
+    <div
+      className="@container min-w-0 rounded-xl border border-edge bg-panel p-3"
+      data-testid="trace-waterfall"
+    >
+      <div className="max-h-[28rem] overflow-y-auto">
+        <div
+          className={`${TRACE_COLUMNS} sticky top-0 z-10 border border-transparent bg-panel pb-2 text-right text-[11px] text-weak`}
+        >
+          <div className="flex min-w-0 items-center gap-2 text-left">
+            <span className="text-xs font-medium text-neutral-100">{t("aiops.traceWaterfall")}</span>
+            <span className="hidden rounded bg-bg px-1.5 font-mono @[420px]:inline">
+              {report.spans.length}
+            </span>
+          </div>
+          <div className="hidden justify-between font-mono text-[10px] @[620px]:flex">
+            <span>0 ms</span>
+            <span>{report.totalDurationMs.toFixed(0)} ms</span>
+          </div>
+          <span>{t("aiops.traceElapsed")}</span>
+          <span>{t("aiops.traceSelfTime")}</span>
+          <span>{t("aiops.traceSelfShare")}</span>
+        </div>
+        <div className="divide-y divide-edge">
+          {report.spans.map((span) => {
+            const active = selectedId === span.spanId;
+            return (
+              <button
+                key={span.spanId}
+                type="button"
+                data-testid={`trace-span-${span.spanId}`}
+                aria-pressed={active}
+                onClick={() => onSelect(span.spanId)}
+                className={`${TRACE_COLUMNS} w-full border-x border-transparent py-2.5 text-left transition-colors ${
+                  active ? "bg-white/[0.07]" : "hover:bg-white/[0.03]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="hidden w-16 shrink-0 truncate rounded border border-edge bg-bg px-1 py-0.5 text-center font-mono text-[9.5px] uppercase text-weak @[470px]:block"
+                    title={span.layer}
+                  >
+                    {span.layer}
+                  </span>
+                  <span className="truncate text-xs font-medium text-neutral-100" title={span.service}>
+                    {span.service}
+                  </span>
+                </span>
+                <TraceTimeline
+                  span={span}
+                  childSpans={childrenByParent.get(span.spanId) ?? []}
+                  totalMs={totalMs}
+                />
+                <span className="text-right font-mono text-[11px] tabular-nums text-neutral-300">
+                  {span.durationMs.toFixed(0)} ms
+                </span>
+                <span
+                  className={`text-right font-mono text-[11px] tabular-nums ${span.isCriticalBottleneck ? "text-warn" : "text-neutral-100"}`}
+                >
+                  {span.selfMs.toFixed(0)} ms
+                </span>
+                <span
+                  className={`text-right font-mono text-[11px] tabular-nums ${span.isCriticalBottleneck ? "text-warn" : "text-weak"}`}
+                >
+                  {span.sharePct.toFixed(1)}%
+                </span>
+                <span
+                  className="col-span-full row-start-2 truncate font-mono text-[10.5px] text-weak @[470px]:pl-[72px]"
+                  title={span.operation}
+                >
+                  {span.operation}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

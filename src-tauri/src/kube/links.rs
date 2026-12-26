@@ -6,6 +6,7 @@ use crate::kube::windows::{decode_log_query_link, log_comparison_reference, port
 use tauri::{AppHandle, Emitter, Manager};
 use tauri::{Runtime, State};
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum WorkspaceLink {
@@ -27,6 +28,10 @@ pub(crate) enum WorkspaceLink {
         section: String,
     },
 }
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum WorkspaceLink {}
 
 #[derive(Default)]
 pub struct Incoming(Mutex<Vec<WorkspaceLink>>);

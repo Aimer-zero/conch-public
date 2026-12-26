@@ -85,6 +85,17 @@ When you use a model, prompts, selected context, screenshots, and tool results m
 
 </details>
 
+<details>
+<summary>Connect an AI client in the RC2 source build</summary>
+
+1. Open Settings → MCP and choose the environments to share. For HTTP, start the local server.
+2. Select Codex, Claude Code, Gemini CLI, Cursor or VS Code and merge the generated settings into the client configuration. Keep the HTTP bearer token private. The headless CLI uses a local process and needs no HTTP token.
+3. Reconnect and call `conch_inventory` to check scope. For a slow request, try `conch_trace_diagnose`.
+
+Read-only clients can check RabbitMQ backlog but cannot sample messages. Remote desktop input requires full MCP access and consent from the person sharing the desktop.
+
+</details>
+
 ## Run from source
 
 Install Node.js 22.12 or later, pnpm 10.18.3, stable Rust, and the [Tauri 2 prerequisites for your platform](https://v2.tauri.app/start/prerequisites/).

@@ -827,7 +827,7 @@ async fn inspect_redis_dba(
                     sampled.push((item.key, item.key_type, item.ttl, weight));
                 }
             }
-            sampled.sort_by(|a, b| b.3.cmp(&a.3));
+            sampled.sort_by_key(|key| std::cmp::Reverse(key.3));
             let rows = sampled
                 .into_iter()
                 .map(|(k, t, ttl, bytes)| {

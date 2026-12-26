@@ -417,7 +417,7 @@ pub fn kube_share_list(shares: State<'_, ClusterShares>) -> Result<Vec<ShareSess
             info
         })
         .collect();
-    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    out.sort_by_key(|share| std::cmp::Reverse(share.created_at));
     Ok(out)
 }
 

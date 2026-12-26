@@ -186,10 +186,17 @@ pub(crate) struct TerminalReplay {
 
 struct LocalInput {
     last_write: Mutex<std::time::Instant>,
+    #[cfg(target_os = "macos")]
     resize_generation: std::sync::atomic::AtomicU64,
 }
 impl Default for LocalInput {
-    fn default() -> Self { Self { last_write: Mutex::new(std::time::Instant::now()), resize_generation: std::sync::atomic::AtomicU64::new(0) } }
+    fn default() -> Self {
+        Self {
+            last_write: Mutex::new(std::time::Instant::now()),
+            #[cfg(target_os = "macos")]
+            resize_generation: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
 }
 
 impl LocalSession {

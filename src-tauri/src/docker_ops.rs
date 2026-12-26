@@ -594,7 +594,7 @@ pub async fn docker_exec_open_remote(
         shell_quote(&container_id),
         shell_quote(&validated_shell)
     );
-    let label = format!("Docker ({})", &container_id.chars().take(12).collect::<String>());
+    let label = format!("Docker ({})", container_id.chars().take(12).collect::<String>());
     sessions
         .open_ssh_exec_pty(&app, &sid, &ssh_sid, &cmd, label)
         .await

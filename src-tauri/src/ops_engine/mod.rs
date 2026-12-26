@@ -182,7 +182,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "conch_inventory",
-            "description": "查询当前已授权范围内的全系统资产目录：主机分组树、各组主机状态/环境标签/活跃会话、Kubernetes 集群、数据库/Redis、MQ/监控/S3/注册中心与 HTTP 探活清单，并明确列出因权限被过滤的资产数量。",
+            "annotations": { "title": "Discover authorized infrastructure", "readOnlyHint": true },
+            "description": "发现资产的首选入口 / First call for authorized infrastructure discovery (SSH, Kubernetes, databases, MongoDB, Redis, RabbitMQ, logs and metrics). 查询当前已授权范围内的全系统资产目录：主机分组树、各组主机状态/环境标签/活跃会话、Kubernetes 集群、数据库/Redis、MQ/监控/S3/注册中心与 HTTP 探活清单，并明确列出因权限被过滤的资产数量。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -272,7 +273,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "conch_system_triage",
-            "description": "全栈跨层联合诊断：支持按分组/服务自动发现架构与中间件（auto_discover）、并发执行深度根因排查（deep_diagnosis=true 时自动联动去重堆栈日志检索 + 主机/Docker/K8s含--previous崩溃日志与OOM分析 + 数据库死锁/锁等待/慢SQL + Redis主从与慢日志 + MQ积压），一次调用输出按证据强度排序的根因候选、关联时间线与缺失权限/连接清单。",
+            "description": "故障排查主入口 / Preferred cross-layer troubleshooting for API errors, host/container failures, database latency and MQ backlog; discover assets with conch_inventory first. 全栈跨层联合诊断：支持按分组/服务自动发现架构与中间件（auto_discover）、并发执行深度根因排查（deep_diagnosis=true 时自动联动去重堆栈日志检索 + 主机/Docker/K8s含--previous崩溃日志与OOM分析 + 数据库死锁/锁等待/慢SQL + Redis主从与慢日志 + MQ积压），一次调用输出按证据强度排序的根因候选、关联时间线与缺失权限/连接清单。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -353,7 +354,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "conch_trace_diagnose",
-            "description": "慢请求追因分析：按 trace_id 或实时探活 URL 关联 Gateway/Pod/下游调用/数据库等待，按真实独占耗时占比（selfMs）与错误源排序根因候选，并与最近一次发布变更时间对齐，所有 Span 均附带可核验原始证据。",
+            "description": "慢请求追因分析 / Diagnose a particular slow or failed request; prefer an existing trace ID, use a known read-only health URL only when authorized. 按 trace_id 或实时探活 URL 关联 Gateway/Pod/下游调用/数据库等待，按真实独占耗时占比（selfMs）与错误源排序根因候选，并与最近一次发布变更时间对齐，所有 Span 均附带可核验原始证据。",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -240,10 +240,9 @@ fn companion_port(env_map: &BTreeMap<String, String>, key: &str) -> Option<u16> 
     let u = key.to_ascii_uppercase();
     let candidate = if u == "PGHOST" {
         "PGPORT".to_string()
-    } else if let Some(prefix) = u.strip_suffix("_HOST") {
-        format!("{prefix}_PORT")
     } else {
-        return None;
+        let prefix = u.strip_suffix("_HOST")?;
+        format!("{prefix}_PORT")
     };
     env_map
         .iter()

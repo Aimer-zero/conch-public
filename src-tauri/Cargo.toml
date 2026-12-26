@@ -1,6 +1,6 @@
 [package]
 name = "conch"
-version = "3.0.0-rc.1"
+version = "3.0.0-rc.2"
 description = "Conch - Local-first desktop workspace for infrastructure operations"
 authors = ["Conch"]
 license = "MPL-2.0"

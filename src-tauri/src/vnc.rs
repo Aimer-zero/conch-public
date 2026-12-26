@@ -22,12 +22,29 @@ use tokio::{
 use tokio_tungstenite::{
     accept_hdr_async,
     tungstenite::{
-        handshake::server::{ErrorResponse, Request, Response},
+        handshake::server::{Callback, ErrorResponse, Request, Response},
         http::StatusCode,
         Message,
     },
 };
 use tokio_util::sync::CancellationToken;
+
+struct VncTokenAuthorization {
+    expected_query: String,
+}
+
+impl Callback for VncTokenAuthorization {
+    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        if request.uri().query().unwrap_or("") == self.expected_query {
+            Ok(response)
+        } else {
+            let mut error = ErrorResponse::new(Some("Unauthorized VNC token".into()));
+            *error.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(error)
+        }
+    }
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,16 +237,8 @@ pub async fn vnc_session_create(
             return;
         };
 
-        let expected = format!("token={expected_token}");
-        let ws_res = accept_hdr_async(tcp_ws, move |req: &Request, resp: Response| {
-            let query = req.uri().query().unwrap_or("");
-            if query == expected {
-                Ok(resp)
-            } else {
-                let mut err = ErrorResponse::new(Some("Unauthorized VNC token".into()));
-                *err.status_mut() = StatusCode::UNAUTHORIZED;
-                Err(err)
-            }
+        let ws_res = accept_hdr_async(tcp_ws, VncTokenAuthorization {
+            expected_query: format!("token={expected_token}"),
         })
         .await;
 

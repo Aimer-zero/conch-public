@@ -22,6 +22,7 @@ import {
 import { ipc, type McpLogEntry } from "../../lib/ipc";
 import { errMsg } from "../../lib/error";
 import { useI18n } from "../../lib/i18n";
+import { buildClientSnippet, type ClientTab } from "../../lib/mcpClientConfig";
 import {
   DEFAULT_ALLOWED_ENVS,
   mcpSetPolicy,
@@ -34,12 +35,40 @@ import { Select } from "../Select";
 import { McpClientPanel } from "./McpClientPanel";
 
 type McpSubTab = "server" | "client";
-type ClientTab = "claude" | "cursor" | "generic" | "headless" | "stdio";
+// Keep the existing export for consumers of the settings component.
+export { buildClientSnippet } from "../../lib/mcpClientConfig";
 
 const secondaryBtnCls = "ui-btn ui-btn-secondary";
 
 const READONLY_TOOLS = [
-  { name: "conch_system_triage", desc: "全栈跨层智能诊断", descEn: "Cross-layer system triage" },
+  {
+    name: "conch_inventory",
+    desc: "发现已授权资产及连接",
+    descEn: "Discover authorized assets & connections",
+  },
+  {
+    name: "conch_trace_diagnose",
+    desc: "按 Trace ID 定位慢请求",
+    descEn: "Diagnose slow requests by trace ID",
+  },
+  { name: "conch_system_triage", desc: "跨层故障排查", descEn: "Cross-layer system triage" },
+  { name: "conch_group_triage", desc: "主机分组巡检", descEn: "Inspect a host group" },
+  { name: "conch_group_exec_readonly", desc: "多机只读命令", descEn: "Run a read-only group command" },
+  { name: "conch_compare", desc: "对比主机差异", descEn: "Compare hosts" },
+  { name: "conch_kube_cluster_triage", desc: "集群健康检查", descEn: "Check cluster health" },
+  { name: "conch_kube_route_check", desc: "检查路由", descEn: "Check Kubernetes routing" },
+  { name: "conch_kube_release_verify", desc: "验证集群发布", descEn: "Verify a Kubernetes release" },
+  { name: "conch_kube_workload_logs", desc: "读取工作负载日志", descEn: "Read workload logs" },
+  { name: "conch_change_plan", desc: "生成变更计划", descEn: "Draft a change plan" },
+  { name: "conch_verify_change", desc: "验证变更结果", descEn: "Verify a change" },
+  { name: "conch_incident_timeline", desc: "查看故障时间线", descEn: "View incident timeline" },
+  { name: "conch_business_cost", desc: "分析业务成本", descEn: "Analyze business costs" },
+  { name: "conch_db_explain", desc: "查看查询计划", descEn: "Inspect a query plan" },
+  { name: "conch_http_probe", desc: "HTTP 探活", descEn: "Probe an HTTP endpoint" },
+  { name: "conch_obs_query", desc: "查询监控数据", descEn: "Query monitoring data" },
+  { name: "conch_registry_get", desc: "查询注册中心", descEn: "Query service registry" },
+  { name: "conch_s3_list", desc: "列出存储对象", descEn: "List storage objects" },
+  { name: "conch_s3_head_preview", desc: "预览存储对象", descEn: "Preview a storage object" },
   { name: "conch_service_topology", desc: "自动发现服务依赖拓扑", descEn: "Auto-discover service topology" },
   { name: "conch_search_logs", desc: "跨机日志聚合与堆栈折叠", descEn: "Log search & stacktrace folding" },
   { name: "conch_watch", desc: "持续监控变更与异常事件", descEn: "Continuous change & anomaly watch" },
@@ -85,7 +114,11 @@ const READONLY_TOOLS = [
     desc: "查看表结构或集合字段",
     descEn: "Inspect table or collection schema",
   },
-  { name: "conch_db_query", desc: "严格只读 SQL 查询（自动脱敏）", descEn: "Strict read-only SQL query" },
+  {
+    name: "conch_db_query",
+    desc: "只读 SQL / MongoDB JSON 查询（自动脱敏）",
+    descEn: "Read-only SQL / MongoDB JSON query",
+  },
   {
     name: "conch_db_inspect",
     desc: "DBA 锁/死锁/慢 SQL/复制/结构对比",
@@ -95,6 +128,11 @@ const READONLY_TOOLS = [
   { name: "conch_redis_scan_keys", desc: "非阻塞 SCAN 扫描 Key", descEn: "Non-blocking Redis SCAN" },
   { name: "conch_redis_get_key", desc: "读取 Key 类型/TTL/值", descEn: "Inspect Redis key & TTL" },
   { name: "conch_redis_query", desc: "只读 Redis 诊断命令", descEn: "Read-only Redis diagnostics" },
+  {
+    name: "conch_mq_inspect",
+    desc: "消息队列 / RabbitMQ 只读统计",
+    descEn: "Message queue / RabbitMQ read-only stats",
+  },
 ];
 
 const UI_COOPERATIVE_TOOLS = [
@@ -134,6 +172,12 @@ const WRITE_TOOLS: {
     descEn: "Redis data read/write",
   },
   {
+    name: "conch_assist_desktop",
+    tier: "full",
+    desc: "远程桌面输入（需对方授权）",
+    descEn: "Desktop input with customer consent",
+  },
+  {
     name: "conch_exec",
     tier: "full",
     desc: "完整 Shell 执行（受白名单与禁止规则约束）",
@@ -153,6 +197,16 @@ const PROPOSAL_TOOLS = [
     descEn: "Propose K8s rollout action",
   },
 ];
+
+// 名称和顺序以后端为准。本地仅提供说明，旧版未提供清单时显示参考项。
+const TOOL_REFERENCE = new Map(
+  [
+    ...READONLY_TOOLS.map((tool) => ({ ...tool, tone: "text-neutral-100" })),
+    ...UI_COOPERATIVE_TOOLS.map((tool) => ({ ...tool, tone: "text-accent" })),
+    ...WRITE_TOOLS.map((tool) => ({ ...tool, tone: tool.tier === "full" ? "text-danger" : "text-warn" })),
+    ...PROPOSAL_TOOLS.map((tool) => ({ ...tool, tone: "text-warn" })),
+  ].map((tool) => [tool.name, tool]),
+);
 
 const MCP_RESOURCES = [
   { uri: "conch://sessions", desc: "活跃本地与 SSH 会话", descEn: "Active local & SSH sessions" },
@@ -200,72 +254,6 @@ const PROPOSAL_TIMEOUT_OPTIONS = [
   { value: "180", label: "180 秒", labelEn: "180s" },
   { value: "300", label: "300 秒", labelEn: "300s" },
 ];
-
-export function buildClientSnippet(tab: ClientTab, url: string, token: string): string {
-  const safeUrl = url || "http://127.0.0.1:38921/mcp";
-  const safeTok = token || "<YOUR_CONCH_MCP_TOKEN>";
-  switch (tab) {
-    case "claude":
-      return `claude mcp add --transport http conch ${safeUrl} --header "Authorization: Bearer ${safeTok}"`;
-    case "cursor":
-      return JSON.stringify(
-        {
-          mcpServers: {
-            conch: {
-              url: safeUrl,
-              headers: {
-                Authorization: `Bearer ${safeTok}`,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      );
-    case "generic":
-      return JSON.stringify(
-        {
-          servers: {
-            conch: {
-              type: "http",
-              url: safeUrl,
-              headers: {
-                Authorization: `Bearer ${safeTok}`,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      );
-    case "headless":
-      return JSON.stringify(
-        {
-          mcpServers: {
-            conch: {
-              command: "/Applications/Conch.app/Contents/MacOS/conch",
-              args: ["mcp-serve"],
-            },
-          },
-        },
-        null,
-        2,
-      );
-    case "stdio":
-      return JSON.stringify(
-        {
-          mcpServers: {
-            conch: {
-              command: "npx",
-              args: ["-y", "mcp-remote", safeUrl, "--header", `Authorization: Bearer ${safeTok}`],
-            },
-          },
-        },
-        null,
-        2,
-      );
-  }
-}
 
 export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void } = {}) {
   const { t, en } = useI18n();
@@ -407,16 +395,20 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
     }
   };
 
+  const revealToken = async () => {
+    const token = await ipc.mcpRevealToken();
+    if (!status?.tokenConfigured) {
+      void ipc
+        .mcpStatus()
+        .then(setStatus)
+        .catch(() => {});
+    }
+    return token;
+  };
+
   const copyToken = async () => {
     try {
-      const token = await ipc.mcpRevealToken();
-      if (!status?.tokenConfigured) {
-        void ipc
-          .mcpStatus()
-          .then((st) => setStatus(st as McpStatusV2))
-          .catch(() => {});
-      }
-      await navigator.clipboard.writeText(token);
+      await navigator.clipboard.writeText(await revealToken());
       flashCopied("token");
       push("success", t("mcp.copiedMcpBearerToken"));
     } catch (e) {
@@ -424,20 +416,16 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
     }
   };
 
+  const endpointUrl = status?.url ?? `http://127.0.0.1:${status?.port ?? 38921}/mcp`;
+  const usesToken = clientTab !== "headless";
+
   const copyClientConfig = async () => {
     try {
-      const token = await ipc.mcpRevealToken();
-      if (!status?.tokenConfigured) {
-        void ipc
-          .mcpStatus()
-          .then((st) => setStatus(st as McpStatusV2))
-          .catch(() => {});
-      }
-      const url = status?.url ?? `http://127.0.0.1:${status?.port ?? 38921}/mcp`;
-      const snippet = buildClientSnippet(clientTab, url, token);
-      await navigator.clipboard.writeText(snippet);
+      // 无窗口模式由客户端直接启动本地进程，不读钥匙串，也不生成 HTTP 令牌。
+      const token = usesToken ? await revealToken() : "";
+      await navigator.clipboard.writeText(buildClientSnippet(clientTab, endpointUrl, token));
       flashCopied(`cfg-${clientTab}`);
-      push("success", t("mcp.copiedClientConfigWithToken"));
+      push("success", usesToken ? t("mcp.copiedClientConfigWithToken") : t("mcp.copiedClientConfig"));
     } catch (e) {
       push("error", t("mcp.failedToCopyConfig", { error: errMsg(e) }));
     }
@@ -472,12 +460,15 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
     void updatePolicy({ allowedEnvs: next });
   };
 
-  const endpointUrl = status?.url ?? `http://127.0.0.1:${status?.port ?? 38921}/mcp`;
   const previewSnippet = buildClientSnippet(
     clientTab,
     endpointUrl,
-    status?.tokenPreview ?? "<CLICK_COPY_TO_FILL_TOKEN>",
+    usesToken ? (status?.tokenPreview ?? "<CLICK_COPY_TO_FILL_TOKEN>") : "",
   );
+  const toolNames = status?.toolNames ?? Array.from(TOOL_REFERENCE.keys());
+  const toolTitle = status?.toolNames
+    ? t("mcp.exposedToolsSummary", { count: toolNames.length })
+    : t("mcp.toolReference");
 
   return (
     <div className="space-y-4 text-xs">
@@ -843,30 +834,32 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
                   {t("mcp.oneClickExternalClientSetup")}
                 </h3>
               </div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => void copyToken()} className={secondaryBtnCls}>
-                  {copiedKey === "token" ? (
-                    <Check size={12} className="text-ok" aria-hidden="true" />
-                  ) : (
-                    <Copy size={12} aria-hidden="true" />
-                  )}
-                  {t("mcp.copyToken")}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void rotateToken()}
-                  className={secondaryBtnCls}
-                >
-                  <RefreshCw size={12} aria-hidden="true" />
-                  {t("mcp.rotateToken")}
-                </button>
-              </div>
+              {usesToken && (
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => void copyToken()} className={secondaryBtnCls}>
+                    {copiedKey === "token" ? (
+                      <Check size={12} className="text-ok" aria-hidden="true" />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                    {t("mcp.copyToken")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void rotateToken()}
+                    className={secondaryBtnCls}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    {t("mcp.rotateToken")}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
-                className="inline-flex gap-0.5 rounded-md border border-edge bg-bg p-0.5"
+                className="inline-flex flex-wrap gap-0.5 rounded-md border border-edge bg-bg p-0.5"
                 role="tablist"
                 aria-label={t("mcp.clientType")}
               >
@@ -874,7 +867,9 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
                   [
                     { id: "claude", label: "Claude Code" },
                     { id: "cursor", label: "Cursor" },
-                    { id: "generic", label: "Codex / HTTP" },
+                    { id: "codex", label: "Codex / TOML" },
+                    { id: "gemini", label: "Gemini CLI" },
+                    { id: "generic", label: "VS Code / HTTP" },
                     { id: "headless", label: t("mcp.headlessCli") },
                     { id: "stdio", label: t("mcp.stdioBridge") },
                   ] as { id: ClientTab; label: string }[]
@@ -913,22 +908,15 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
             <pre className="overflow-x-auto rounded-md border border-edge bg-bg p-3.5 font-mono text-[11px] leading-5 text-neutral-200">
               {previewSnippet}
             </pre>
+            {usesToken && <p className="text-[11px] leading-5 text-weak">{t("mcp.clientSetupVerifyHint")}</p>}
           </section>
 
           {/* 4. Exposed Tools (collapsed by default to keep settings scannable) */}
-          <details aria-label={t("mcp.exposedTools")} className="group ui-card">
+          <details aria-label={toolTitle} className="group ui-card">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
               <div className="flex min-w-0 items-center gap-2">
                 <Wrench size={14} className="shrink-0 text-weak" aria-hidden="true" />
-                <h3 className="truncate text-xs font-semibold text-neutral-100">
-                  {t("mcp.exposedToolsSummary", {
-                    readonlyCount: READONLY_TOOLS.length,
-                    uiCount: UI_COOPERATIVE_TOOLS.length,
-                    proposalSuffix: allowProposals
-                      ? t("mcp.exposedToolsProposalSuffix", { count: PROPOSAL_TOOLS.length })
-                      : "",
-                  })}
-                </h3>
+                <h3 className="truncate text-xs font-semibold text-neutral-100">{toolTitle}</h3>
               </div>
               <ChevronDown
                 size={14}
@@ -936,100 +924,26 @@ export function McpSettingsPanel({ onBusy }: { onBusy?: (busy: boolean) => void 
                 className="shrink-0 text-weak transition-transform group-open:rotate-180"
               />
             </summary>
-            <div className="space-y-3 border-t border-edge p-4">
-              <div className="grid gap-1.5 sm:grid-cols-2">
-                {READONLY_TOOLS.map((tool) => (
-                  <div
-                    key={tool.name}
-                    className="flex items-baseline justify-between gap-2 rounded-md border border-edge bg-bg/60 px-2.5 py-1.5"
+            <ul className="divide-y divide-edge border-t border-edge px-4">
+              {toolNames.map((name) => {
+                const tool = TOOL_REFERENCE.get(name);
+                const description = en ? tool?.descEn : tool?.desc;
+                return (
+                  <li
+                    key={name}
+                    className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2"
                   >
-                    <code className="shrink-0 font-mono text-[11px] font-medium text-neutral-100">
-                      {tool.name}
+                    <code className={`break-all font-mono text-[11px] ${tool?.tone ?? "text-neutral-100"}`}>
+                      {name}
                     </code>
-                    <span className="truncate text-[10.5px] text-weak">{en ? tool.descEn : tool.desc}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="space-y-2 border-t border-edge pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-[11px] font-semibold text-neutral-200">
-                    {t("mcp.uiCooperativeTitle")}
-                  </h4>
-                  <span className="rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                    {t("mcp.uiCooperativeBadge")}
-                  </span>
-                </div>
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {UI_COOPERATIVE_TOOLS.map((tool) => (
-                    <div
-                      key={tool.name}
-                      className="flex items-baseline justify-between gap-2 rounded-md border border-edge bg-bg/60 px-2.5 py-1.5"
-                    >
-                      <code className="shrink-0 font-mono text-[11px] font-medium text-accent">
-                        {tool.name}
-                      </code>
-                      <span className="truncate text-[10.5px] text-weak">{en ? tool.descEn : tool.desc}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-              <div className="space-y-2 border-t border-edge pt-3">
-                <h4 className="text-[11px] font-semibold text-neutral-200">{t("mcp.writeToolsTitle")}</h4>
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {WRITE_TOOLS.map((tool) => {
-                    const active =
-                      tool.tier === "data_rw"
-                        ? accessLevel === "data_rw" || accessLevel === "full"
-                        : accessLevel === "full";
-                    const tone =
-                      tool.tier === "full"
-                        ? active
-                          ? "border-danger/35 bg-danger/10"
-                          : "border-edge bg-bg/40 opacity-65"
-                        : active
-                          ? "border-warn/35 bg-warn/10"
-                          : "border-edge bg-bg/40 opacity-65";
-                    return (
-                      <div key={tool.name} className={`rounded-md border px-2.5 py-1.5 ${tone}`}>
-                        <div className="flex items-center justify-between gap-2">
-                          <code
-                            className={`font-mono text-[11px] font-medium ${
-                              tool.tier === "full" ? "text-danger" : "text-warn"
-                            }`}
-                          >
-                            {tool.name}
-                          </code>
-                          <span className="rounded border border-edge bg-raised px-1.5 py-0.5 text-[10px] font-medium text-weak">
-                            {active ? t("mcp.enabled") : t("mcp.disabled")}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 truncate text-[10.5px] text-weak">
-                          {en ? tool.descEn : tool.desc}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              <div className="grid gap-1.5 border-t border-edge pt-3 sm:grid-cols-2">
-                {PROPOSAL_TOOLS.map((tool) => (
-                  <div
-                    key={tool.name}
-                    className={`rounded-md border px-2.5 py-1.5 ${
-                      allowProposals ? "border-warn/30 bg-warn/10" : "border-edge bg-bg/40 opacity-65"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <code className="font-mono text-[11px] font-medium text-warn">{tool.name}</code>
-                      <span className="rounded border border-edge bg-raised px-1.5 py-0.5 text-[10px] font-medium text-weak">
-                        {allowProposals ? t("mcp.enabledApproval") : t("mcp.disabled")}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate text-[10.5px] text-weak">{en ? tool.descEn : tool.desc}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
+                    {description && <span className="text-[11px] text-weak">{description}</span>}
+                  </li>
+                );
+              })}
+              {toolNames.length === 0 && (
+                <li className="py-2 text-weak">{t("mcp.thisServerCurrentlyExposesNo")}</li>
+              )}
+            </ul>
           </details>
 
           {/* 5. MCP Resources & Prompts Reference (collapsed by default) */}

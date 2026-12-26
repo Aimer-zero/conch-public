@@ -84,7 +84,7 @@ pub(super) fn decode_secret_values(value: &Value, target: &PodRef) -> Result<Sec
         .into_iter()
         .flatten()
         .collect();
-    pairs.sort_by(|(a, _), (b, _)| a.cmp(b));
+    pairs.sort_by_key(|(name, _)| *name);
     for (key, raw) in pairs {
         if entries.len() >= PAGE || remaining < key.len() {
             limited = true;

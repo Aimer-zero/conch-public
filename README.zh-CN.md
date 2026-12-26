@@ -85,6 +85,17 @@
 
 </details>
 
+<details>
+<summary>RC2 源码版如何接入外部 AI</summary>
+
+1. 打开「设置 → MCP」，选择允许访问的环境。使用 HTTP 时，先启动本地服务。
+2. 选择 Codex、Claude Code、Gemini CLI、Cursor 或 VS Code，将配置合入对应客户端。HTTP 配置含访问令牌，请勿分享。无窗口 CLI 通过本机进程连接，无需 HTTP 令牌。
+3. 重新连接，调用 `conch_inventory` 核对授权范围。查询慢请求可用 `conch_trace_diagnose`。
+
+只读模式下可以查看 RabbitMQ 积压，不能采样队列消息。远程桌面输入需要 MCP 完全访问权限及对方授权。
+
+</details>
+
 ## 从源码运行
 
 准备 Node.js 22.12 或更高版本、pnpm 10.18.3、稳定版 Rust 和对应平台的 [Tauri 2 构建依赖](https://v2.tauri.app/start/prerequisites/)。

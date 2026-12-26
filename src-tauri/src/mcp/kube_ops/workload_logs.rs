@@ -190,7 +190,7 @@ pub(crate) fn detect_rollout_log_gaps(
                 (name, rev, reps, created)
             })
             .collect();
-        owned.sort_by(|a, b| b.1.unwrap_or(0).cmp(&a.1.unwrap_or(0)));
+        owned.sort_by_key(|replica_set| std::cmp::Reverse(replica_set.1.unwrap_or(0)));
         let latest_rev = owned.first().and_then(|(_, r, _, _)| *r).unwrap_or(0);
         for (rs_name, rev, reps, created) in owned.into_iter().skip(1).take(3) {
             if reps == 0 && rev.unwrap_or(0) < latest_rev {

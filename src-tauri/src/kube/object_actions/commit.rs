@@ -486,7 +486,7 @@ pub(super) fn extract_controller_revisions(list_val: &Value, owner_uid: &str) ->
             Some(ControllerRevisionInfo { revision, name, created, images })
         })
         .collect();
-    rows.sort_by(|a, b| b.revision.cmp(&a.revision));
+    rows.sort_by_key(|revision| std::cmp::Reverse(revision.revision));
     rows
 }
 

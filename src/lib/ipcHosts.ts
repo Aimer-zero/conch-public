@@ -43,6 +43,7 @@ export interface ClientImportPreview {
 }
 
 export interface McpStatus {
+  toolNames?: string[];
   running: boolean;
   url: string | null;
   port: number;

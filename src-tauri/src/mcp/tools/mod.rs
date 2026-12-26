@@ -118,6 +118,14 @@ pub fn tool_definitions(allow_proposals: bool) -> Vec<Value> {
     tool_definitions_for_config(&cfg)
 }
 
+// 设置面板和 tools/list 使用同一份权限过滤后的目录，避免两端维护不同的工具数。
+pub(super) fn tool_names_for_config(cfg: &McpConfig) -> Vec<String> {
+    tool_definitions_for_config(cfg)
+        .iter()
+        .filter_map(|definition| definition["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
 pub fn tool_definitions_for_config(cfg: &McpConfig) -> Vec<Value> {
     let mut defs = vec![
         json!({
@@ -320,7 +328,7 @@ pub fn tool_definitions_for_config(cfg: &McpConfig) -> Vec<Value> {
             }
         }));
     }
-    defs.extend(super::assist::definitions());
+    defs.extend(super::assist::definitions(cfg));
     defs.extend(super::db::definitions_for_config(cfg));
     defs.extend(super::prom::definitions());
     defs.extend(super::kube_ops::definitions());
@@ -330,6 +338,13 @@ pub fn tool_definitions_for_config(cfg: &McpConfig) -> Vec<Value> {
     if cfg.allow_proposals {
         defs.extend(proposals::proposal_tool_definitions());
     }
+    // 诊断入口优先，其余工具保持原有相对顺序。
+    defs.sort_by_key(|def| match def.get("name").and_then(Value::as_str) {
+        Some("conch_inventory") => 0,
+        Some("conch_system_triage") => 1,
+        Some("conch_trace_diagnose") => 2,
+        _ => 3,
+    });
     defs
 }
 

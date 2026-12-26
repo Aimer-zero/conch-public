@@ -31,12 +31,7 @@ impl Dispatch {
     pub(crate) fn block_exit<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, has_drafts: impl FnOnce() -> bool) -> bool {
         use tokio::sync::TryAcquireError;
         match self.0.try_acquire() {
-            Ok(_permit) => {
-                if has_drafts() {
-                    return true;
-                }
-                false
-            }
+            Ok(_permit) => has_drafts(),
             Err(TryAcquireError::Closed) => false,
             Err(TryAcquireError::NoPermits) => {
                 let _ = app.emit("compose-close-blocked", DISPATCH_BUSY);

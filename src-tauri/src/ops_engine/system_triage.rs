@@ -199,10 +199,8 @@ fn parse_since_window_secs(raw: &str) -> Option<i64> {
         (n, 60i64)
     } else if let Some(n) = s.strip_suffix('h') {
         (n, 3600i64)
-    } else if let Some(n) = s.strip_suffix('d') {
-        (n, 86400i64)
     } else {
-        return None;
+        (s.strip_suffix('d')?, 86400i64)
     };
     num_str
         .trim()

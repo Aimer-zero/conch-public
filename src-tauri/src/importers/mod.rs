@@ -422,9 +422,11 @@ fn read_text_bounded(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
     // Handle UTF-16 LE BOM files.
     if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 4 {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        // 保持与原有导入行为一致，忽略末尾不足一个 UTF-16 码元的单字节。
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|unit| u16::from_le_bytes(*unit))
             .collect();
         return Ok(String::from_utf16_lossy(&units));
     }

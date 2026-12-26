@@ -36,7 +36,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
         0x10325476u32,
         0xC3D2E1F0u32,
     );
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);

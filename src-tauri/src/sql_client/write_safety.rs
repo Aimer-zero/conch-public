@@ -388,7 +388,7 @@ pub fn redact_preview_sample(columns: &[String], rows: &mut [Vec<Option<String>>
         timing: None,
     };
     readonly_guard::redact_sensitive_sql_result(&mut tmp);
-    for (dst, src) in rows.iter_mut().zip(tmp.rows.into_iter()) {
+    for (dst, src) in rows.iter_mut().zip(tmp.rows) {
         *dst = src;
     }
 }

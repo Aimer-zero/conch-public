@@ -445,6 +445,7 @@ pub(crate) fn decode_log_query_link(payload: &str) -> Result<String, String> {
         .ok_or_else(|| "日志查询链接无效。".into())
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RolloutReviewReference {
@@ -457,6 +458,7 @@ pub(crate) struct RolloutReviewReference {
     revision: String,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn rollout_review_reference(text: &str) -> Option<RolloutReviewReference> {
     let parsed: RolloutReviewReference = serde_json::from_str(text).ok()?;
     if parsed.version != 1 || !super::label(&parsed.namespace) || !super::label(&parsed.revision)
@@ -467,6 +469,7 @@ pub(crate) fn rollout_review_reference(text: &str) -> Option<RolloutReviewRefere
     Some(parsed)
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LogComparisonTarget {
@@ -478,6 +481,7 @@ struct LogComparisonTarget {
     containers: Vec<String>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LogComparisonReference {
@@ -490,6 +494,7 @@ pub(crate) struct LogComparisonReference {
     targets: [LogComparisonTarget; 2],
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn log_comparison_reference(text: &str) -> Option<LogComparisonReference> {
     let mut link: LogComparisonReference = serde_json::from_str(text).ok()?;
     if link.version != 1 || link.targets[0].cluster_uid == link.targets[1].cluster_uid

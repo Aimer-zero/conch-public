@@ -22,12 +22,14 @@ struct Transaction {
     parent: u32,
     nonce: String,
 }
+#[cfg(target_os = "macos")]
 struct FrozenDatabase {
     app: tauri::AppHandle,
     keep_readonly: bool,
     active: PathBuf,
     restart_scheduler: bool,
 }
+#[cfg(target_os = "macos")]
 impl Drop for FrozenDatabase {
     fn drop(&mut self) {
         if !self.keep_readonly {
@@ -117,6 +119,7 @@ fn read_transaction(path: &Path) -> Result<Transaction, String> {
     }
     Ok(transaction)
 }
+#[cfg(target_os = "macos")]
 fn enough_space(destination: &Path, data: &Path, package_size: u64) -> Result<(), String> {
     let size = Command::new("/usr/bin/du")
         .args(["-skA"])
@@ -181,16 +184,16 @@ pub fn install(
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        return platform::install_linux_appimage(app, update, bytes);
+        platform::install_linux_appimage(app, update, bytes)
     }
     #[cfg(target_os = "windows")]
     {
-        return platform::install_windows_installer(app, update, bytes);
+        platform::install_windows_installer(app, update, bytes)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (app, update, bytes);
-        return Err("此平台暂不支持自动安装，请使用发布安装包。".into());
+        Err("此平台暂不支持自动安装，请使用发布安装包。".into())
     }
     #[cfg(target_os = "macos")]
     {
