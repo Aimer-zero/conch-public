@@ -8,14 +8,14 @@
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Aimer-zero/conch-public/releases/tag/v3.0.0-rc.1">3.0 RC1</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Aimer-zero/conch-public/releases/tag/v3.0.0-rc.3">3.0 RC3</a> &nbsp;·&nbsp;
   <a href="#离线体验">离线体验</a> &nbsp;·&nbsp;
   <a href="https://github.com/Aimer-zero/conch-public/issues">反馈问题</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.1/Conch-3.0.0-rc.1-macos-arm64.zip"><strong>↓&nbsp;macOS&nbsp;ARM64</strong></a> &nbsp;
-  <a href="https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.1/Conch-3.0.0-rc.1-windows-x64-setup.exe"><strong>↓&nbsp;Windows&nbsp;x64</strong></a> &nbsp;
+  <a href="https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.3/Conch-3.0.0-rc.3-macos-arm64.dmg"><strong>↓&nbsp;macOS&nbsp;ARM64</strong></a> &nbsp;
+  <a href="https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.3/Conch-3.0.0-rc.3-windows-x64-setup.exe"><strong>↓&nbsp;Windows&nbsp;x64</strong></a> &nbsp;
   <a href="#从源码运行">Linux&nbsp;源码</a>
 </p>
 
@@ -24,10 +24,12 @@
     <img src=".github/assets/conch-desktop-zh.png" alt="Conch 慢请求追踪工作区，左侧是导航，中间是登录请求时间线，右侧是 MySQL 行锁证据。" width="100%">
   </a>
   <br>
-  <sub>慢请求追踪 · 开发版预览</sub>
+  <sub>慢请求追踪 · 内置 800 毫秒示例</sub>
 </p>
 
-> **当前下载为 3.0.0-rc.1 候选版**，上图的排版调整仅在开发版可用。macOS 版适用于 Apple 芯片，使用临时签名，未经公证。Windows 版未签名，已解包校验，尚未实机安装。[核对 SHA-256](https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.1/SHA256SUMS.txt)
+> **3.0 RC3 候选版** · [macOS ZIP](https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.3/Conch-3.0.0-rc.3-macos-arm64.zip) · [核对 SHA-256](https://github.com/Aimer-zero/conch-public/releases/download/v3.0.0-rc.3/SHA256SUMS.txt)
+>
+> macOS 版适用于 Apple 芯片，使用临时签名，未经 Apple 公证。Windows 安装包未签名，已解包核验，尚未在 Windows 上实机安装。
 
 ## 离线体验
 
@@ -46,7 +48,7 @@
   <a href=".github/assets/waterfall-zh.png">
     <picture>
       <source media="(max-width: 600px)" srcset=".github/assets/waterfall-zh-compact.png">
-      <img src=".github/assets/waterfall-zh.png" alt="开发版慢请求追踪，网关总耗时 800 ms，自身只占 18 ms。MySQL 等待行锁耗时 737 ms，占整个请求的 92.1%。" width="100%">
+      <img src=".github/assets/waterfall-zh.png" alt="慢请求追踪示例，网关总耗时 800 ms，自身只占 18 ms。MySQL 等待行锁耗时 737 ms，占整个请求的 92.1%。" width="100%">
     </picture>
   </a>
 </p>
@@ -58,19 +60,20 @@
 | 场景 | 在 Conch 里怎么做 |
 | --- | --- |
 | 对照服务器配置 | 导入 `~/.ssh/config`，核对主机指纹，在分屏终端里查看配置。用双栏 SFTP 比较和同步本地与远端目录。 |
+| 通过堡垒机连接 | 打开「新建主机 → JumpServer Web」，登录后选择获授权的资产和账号。可在终端工具栏单独开启 MCP 只读访问，手动输入或断开连接即撤销。 |
 | 查容器重启原因 | 在 Kubernetes 中对照 Pod 事件、退出原因和上一次运行的容器日志。Docker 容器也可以直接查看日志。 |
 | 排查数据库与缓存 | 连接 MySQL、PostgreSQL、SQLite、ClickHouse、MongoDB 或 Redis。各引擎提供的查询和诊断工具不同。 |
 | 排查服务异常 | 对照 HTTP 探测结果、消息积压、日志与指标。可接入 Prometheus、Loki 和 Elasticsearch。 |
 | 巡检一组主机 | 比较各节点的检查结果。批量变更时，先在一台主机上执行并验证健康状态，再继续其余节点。 |
-| 远程协助 | 选择允许检查的 SSH 会话或数据库连接，设置只读诊断和有效期，随时断开协助。 |
+| 远程协助 | 选择已登录的 SSH 会话或允许共享的 MySQL、Redis 连接，设置有效期。可单独开启 SSH 只读命令和连续采样。变更提案需另行开启，由被协助方逐条审批。 |
 
 集群视图取决于账号权限和已安装的组件。部分操作需要 `kubectl` 或 Helm。用量与成本视图依赖指标源或价格配置。
 
 ## AI 与 MCP
 
-日常运维无需配置 AI。你可以接入自己的模型，也可以让 MCP 客户端在授权范围内调用 Conch。
+日常运维无需配置 AI。在终端切换到 **Agent**，可以咨询操作步骤或让它执行排查。缺少执行证据或变更尚未验证时，Agent 会暂停并提示你核实。
 
-桌面端 MCP 默认不自动启动，初始权限为只读，变更提案默认关闭。访问生产环境需要单独授权。
+外部 AI 客户端可通过 MCP 在授权范围内调用 Conch。桌面端 MCP HTTP 服务默认手动启动，初始权限为只读，变更提案默认关闭。访问生产环境需要单独授权。
 
 <details>
 <summary>查看诊断工具和数据范围</summary>
@@ -86,7 +89,7 @@
 </details>
 
 <details>
-<summary>RC2 源码版如何接入外部 AI</summary>
+<summary>如何通过 MCP 接入外部 AI 客户端</summary>
 
 1. 打开「设置 → MCP」，选择允许访问的环境。使用 HTTP 时，先启动本地服务。
 2. 选择 Codex、Claude Code、Gemini CLI、Cursor 或 VS Code，将配置合入对应客户端。HTTP 配置含访问令牌，请勿分享。无窗口 CLI 通过本机进程连接，无需 HTTP 令牌。
