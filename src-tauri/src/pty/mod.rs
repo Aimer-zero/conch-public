@@ -11,7 +11,7 @@ use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
-mod bastion_exec;
+pub(crate) mod bastion_exec;
 mod kube_ws;
 pub mod profiles;
 mod ssh_exec;
@@ -62,7 +62,7 @@ pub enum SessionEntry {
 pub struct StreamSession {
     pub identity: Arc<()>,
     pub flow: Arc<crate::terminal_flow::Flow>,
-    pub kind: &'static str, // "telnet" | "serial"
+    pub kind: &'static str, // "telnet" | "serial" | "jumpserver"
     pub target_label: String,
     pub codec: Arc<Mutex<crate::session_diagnostics::SessionCodec>>,
     pub stdin_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
@@ -1306,6 +1306,7 @@ impl SessionManager {
 
     fn is_terminal_owner(entry: Option<&SessionEntry>, owner: &str) -> bool {
         match entry {
+            Some(SessionEntry::Stream(stream)) if stream.kind == "jumpserver" => owner == "main",
             Some(SessionEntry::Local(session)) => session.window_terminal.as_ref()
                 .is_none_or(|kube| kube.lock().is_ok_and(|state| state.owner == owner)),
             Some(SessionEntry::KubeWs(session)) => session.window_terminal.as_ref()

@@ -122,6 +122,8 @@ export interface TabCtx {
   hostId: number;
   cwd: string | null;
   targetId: string;
+  /** 变更先写检查点，若用户在实际派发前停止则恢复上一个操作。 */
+  beforeDispatch?: { operation: AgentTask["operation"] };
   directorySource?: ShellDirectory["source"];
   mode: "manual" | "auto";
   model: string;
@@ -240,7 +242,12 @@ export interface Kit {
   failToIdle: (tabId: string, prefix: string, e: unknown) => void;
   compactContext: (tabId: string, mode?: "manual" | "auto" | "overflow") => Promise<boolean>;
   chat: (tabId: string, messages?: import("../types").LlmMsg[]) => Promise<void>;
-  execute: (tabId: string, executedCmd: string, automatic?: boolean) => Promise<void>;
+  execute: (
+    tabId: string,
+    tool: ProposedCommand,
+    executedCmd: string,
+    outcome: "approved" | "auto" | "modified",
+  ) => Promise<void>;
   executeBatch: (
     tabId: string,
     calls: {
@@ -255,7 +262,7 @@ export interface Kit {
     replay?: import("../types").AssistantReplay,
   ) => Promise<void>;
   prepareOperationStep: (tabId: string, step: "verify" | "rollback" | "rollback-verify") => Promise<void>;
-  correctPlan: (tabId: string, tool: ProposedCommand, reason: string) => void;
+  correctPlan: (tabId: string, tool: ProposedCommand, reason: string, level?: Verdict["level"]) => void;
   commitDecision: (
     tabId: string,
     outcome: "approved" | "modified" | "rejected",

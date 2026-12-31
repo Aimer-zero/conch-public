@@ -54,7 +54,8 @@ export function installSessionIntegrations(store: StoreApi<SessionState>) {
             )
           : [];
         const toProbe = state.tabs.filter(
-          (t) => t.kind === "ssh" && t.status === "open" && t.transport !== "mosh",
+          (t) =>
+            t.kind === "ssh" && t.protocol !== "jumpserver" && t.status === "open" && t.transport !== "mosh",
         );
         await Promise.all([
           cleanupPromise,

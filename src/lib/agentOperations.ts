@@ -5,6 +5,7 @@ import {
   nginxReloadMatchesTest,
   isHttpHealthCheck,
 } from "./inspection";
+import type { TaskIntent } from "./agentContext";
 import { agentWorkflows } from "./agentWorkflows";
 export interface CommandCheck {
   command: string;
@@ -172,11 +173,70 @@ export function checkPassed(
     result.output.split(/\r?\n/u).some((line) => line.trim() === expected.trim())
   );
 }
+interface TaskPlan {
+  intent: TaskIntent;
+  workflow?: string;
+}
+
+/** 入口和模板优先。自由输入只识别本轮请求，后续模型回复和工具输出不能改变用户意图。 */
+export function planTask(text: string, chosen?: string, intent?: "diagnose" | "advice"): TaskPlan {
+  if (intent === "diagnose" || intent === "advice") return { intent };
+  const workflow = agentWorkflows.find((item) => item.id === chosen || (!chosen && item.prompt === text));
+  if (workflow) {
+    return { workflow: workflow.id, intent: ["logs", "disk"].includes(workflow.id) ? "diagnose" : "change" };
+  }
+  const request = text.trim();
+  const advisory =
+    /^(?:请问|请|帮我)?(?:如何|怎么|怎样|解释|告诉我如何|给出?我?(?:一个)?(?:修复|重启|部署)?(?:建议|方案))|^(?:how (?:do|can|should|to)|explain|what (?:is|are)|suggest|recommend|give me (?:a )?plan)\b/iu.test(
+      request,
+    );
+  const diagnose =
+    /排查|诊断|检查|查看|查一下|看下|分析|核实|只读|看看|\b(?:inspect|check|diagnose|investigate|troubleshoot|show|read[ -]only)\b/iu.test(
+      request,
+    );
+  const suggestion =
+    /(?:建议|方案|步骤|思路|仅说明|不要执行)|\b(?:advice|recommendations?|suggest|plan only|do not execute)\b/iu.test(
+      request,
+    );
+  // 将否定、症状和建议与实际操作分开，保留“检查后重启”等混合请求中的正向指令。
+  const actions = request
+    .replace(
+      /(?:不要|无需|禁止|不|勿)(?:直接|进行|执行|自动)?(?:发布|部署|重启|回滚|修改|修复|删除|变更)/gu,
+      "",
+    )
+    .replace(/(?:一直|反复|频繁|为何|为什么)(?:在|自动)?重启/gu, "")
+    .replace(
+      /(?:发布|部署|重启|回滚|修改|修复|变更)(?:与延迟趋势|次数|趋势|原因|历史|日志|记录|建议|方案|计划|步骤|策略|失败|异常)/gu,
+      "",
+    )
+    .replace(
+      /\b(?:do not|don't|never|without|no)\s+(?:restart|deploy|roll back|modify|delete|fix|change)\w*\b/giu,
+      "",
+    )
+    .replace(/\b(?:suggest|recommend|propose)(?: a)? (?:fix|restart|change)\b/giu, "")
+    .replace(
+      /\b(?:restart|deployment|rollback|change|fix)\s+(?:counts?|trends?|history|logs?|advice|plan|recommendations?)\b/giu,
+      "",
+    );
+  const change =
+    /发布|部署|重启|回滚|修改|修复|变更|\b(?:restart|deploy|rollback|roll back|modify|fix|reload|reboot|delete)\b/iu.test(
+      actions,
+    );
+  if (advisory || /^(?:为什么|why\b)/iu.test(request) || (!diagnose && suggestion && !change))
+    return { intent: "advice" };
+  if (
+    change &&
+    !/(?:仅|只)(?:读|诊断|排查|给出|提供)|不要执行|\b(?:read[ -]only|do not execute|plan only)\b/iu.test(
+      request,
+    )
+  )
+    return { intent: "change", workflow: "operation" };
+  if (diagnose) return { intent: "diagnose" };
+  return { intent: suggestion ? "advice" : "chat" };
+}
+
 export function workflowFor(text: string, chosen?: string): string | undefined {
-  if (agentWorkflows.some((workflow) => workflow.id === chosen)) return chosen;
-  const request = text.replace(/(?:不要|无需|禁止|不)(?:进行|执行)?(?:发布|部署|重启|回滚|修改|修复)/gu, "");
-  if (/(?:发布|部署|重启|回滚|修改|修复)/u.test(request)) return "operation";
-  return;
+  return planTask(text, chosen).workflow;
 }
 
 export const OPERATION_PROMPT = `# 运维检查点

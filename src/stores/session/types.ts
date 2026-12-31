@@ -1,4 +1,5 @@
 import type { StoreApi } from "zustand";
+import type { JumpServerConnection } from "../../lib/jumpServer";
 import type { SplitDirection, SplitNode } from "../../lib/splitTree";
 import type { ShellDirectory } from "../../lib/terminalContext";
 import type { Host, HostInput, LocalShellProfile } from "../../lib/types";
@@ -19,7 +20,7 @@ export interface Tab {
   resumeDirectory?: ShellDirectory | null;
   persistent?: string;
   transport?: "ssh" | "mosh";
-  protocol?: "ssh" | "telnet" | "serial";
+  protocol?: "ssh" | "telnet" | "serial" | "jumpserver";
   encoding?: string;
   backspaceSequence?: "del" | "bs";
   disableMonitoring?: boolean;
@@ -122,6 +123,7 @@ export interface SessionState {
   hostkeyQueue: HostkeyPrompt[];
   clearError: () => void;
   openLocalTab: (placement?: Placement, profile?: LocalShellProfile) => Promise<void>;
+  openJumpServerTab: (connection: JumpServerConnection) => Promise<void>;
   openSshTab: (
     host: Host,
     viaSid?: string,

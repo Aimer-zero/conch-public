@@ -699,6 +699,60 @@ function isReadOnlyPipeline(statement: string): boolean {
   return isReadOnlySegment(stages[0]) && stages.slice(1).every(isReadOnlyPipeFilter);
 }
 
+/** 面板诊断的 kubectl 范围要与入口一致。SSH 导入的 context 可能是本地别名，不能强制传给远端。 */
+export function matchesKubeScope(
+  command: string,
+  scope: import("./kube").KubeScope | undefined,
+  local: boolean,
+): boolean {
+  if (!scope || !/\bkubectl\b/u.test(command)) return true;
+  const statements = splitUnquotedChain(command);
+  if (!statements) return false;
+  for (const statement of statements) {
+    const segments = splitUnquotedPipes(statement);
+    if (!segments) return false;
+    for (const segment of segments) {
+      const clean = stripSafeStderrRedirects(segment);
+      const words = clean && literalWords(clean);
+      if (!words) return false;
+      const index = words.findIndex((word) => word === "kubectl" || word.endsWith("/kubectl"));
+      if (index < 0 || ["type", "which", "command", "ls"].includes(words[0])) continue;
+      const args = words.slice(index + 1);
+      if (args.includes("config") && (args.includes("get-contexts") || args.includes("current-context")))
+        continue;
+      let context: string | undefined;
+      let namespace: string | undefined;
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (/^--(?:kubeconfig|cluster|server)(?:=|$)/u.test(arg)) return false;
+        if (scope.namespace && /^(?:-A|--all-namespaces)(?:=|$)/u.test(arg)) return false;
+        if (arg === "--context" || arg.startsWith("--context=")) {
+          if (context !== undefined) return false;
+          context = arg === "--context" ? args[++i] : arg.slice(10);
+        }
+        if (arg === "--namespace" || arg.startsWith("--namespace=") || arg.startsWith("-n")) {
+          if (namespace !== undefined) return false;
+          namespace =
+            arg === "--namespace" || arg === "-n" ? args[++i] : arg.replace(/^(?:--namespace=|-n=?)/u, "");
+        }
+      }
+      if (local && scope.context && context !== scope.context) return false;
+      if (scope.namespace && namespace !== undefined && namespace !== scope.namespace) return false;
+      if (
+        scope.namespace &&
+        !namespace &&
+        args.some((a) =>
+          /^(?:logs|events|pods?|po|deployments?|services?|svc|replicasets?|statefulsets?|daemonsets?|jobs?|cronjobs?|configmaps?|ingresses?|rollout)(?:$|\/)/u.test(
+            a,
+          ),
+        )
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
 export function isInspection(command: string, verdict: Verdict, review?: CommandReview): boolean {
   if (verdict.level === "dangerous" || review?.blocked) return false;
   if (review?.readOnly || review?.readOnlyTool) return true;

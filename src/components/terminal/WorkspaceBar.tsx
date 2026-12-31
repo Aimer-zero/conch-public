@@ -16,6 +16,7 @@ import {
   type Tab,
 } from "../../stores/sessions";
 import { useToastStore } from "../../stores/toast";
+import { JumpServerAccess } from "./JumpServerAccess";
 
 export interface WorkspaceBarProps {
   tab: Tab;
@@ -49,7 +50,7 @@ export const WorkspaceBar = memo(function WorkspaceBar({
   const broadcastGroup = useBroadcastStore((s) => s.groupByTab[tab.id] ?? null);
   const broadcastMeta = broadcastGroup ? BROADCAST_GROUP_META[broadcastGroup] : null;
   const proto = tab.protocol ?? host?.protocol ?? "ssh";
-  const isStreamProto = proto === "telnet" || proto === "serial";
+  const isStreamProto = proto === "telnet" || proto === "serial" || proto === "jumpserver";
   const monitoringDisabled = Boolean(tab.disableMonitoring || host?.disable_monitoring || isStreamProto);
   const agentOpen = tab.view === "agent";
   const [, setTagTick] = useState(0);
@@ -289,6 +290,9 @@ export const WorkspaceBar = memo(function WorkspaceBar({
           >
             {t("shell.reconnect")}
           </button>
+        )}
+        {proto === "jumpserver" && tab.status === "open" && (
+          <JumpServerAccess key={tab.sessionId} sid={tab.sessionId} title={tab.title} />
         )}
         {isSftpCapableTab(tab) && (
           <button

@@ -66,6 +66,13 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       const loading = { sid: tab.sessionId, promise: Promise.resolve() };
       attachments.set(tabId, loading);
       loading.promise = (async () => {
+        // 同一标签重连时立即作废旧会话的在途审批，不等新配置读取完成。
+        if (existing && existing.sid !== tab.sessionId) {
+          existing.turn++;
+          existing.requestId = undefined;
+          existing.pendingVerdict = null;
+          patch(tabId, { phase: "stopping", pendingTool: null, verdict: null });
+        }
         unlisteners.get(tabId)?.();
         unlisteners.delete(tabId);
 
@@ -91,7 +98,7 @@ export const useAgentStore = create<AgentStore>((set, get) => {
           hostLabel: tab.title,
           hostId: tab.hostId ?? 0,
           cwd: null,
-          targetId: tab.agentTarget ?? get().byTab[tabId]?.target?.id ?? "host",
+          targetId: tab.agentTarget ?? "host",
           mode,
           model,
           provider,
@@ -235,13 +242,14 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       if (!ctxs.has(tabId)) await get().attach(tabId, tab);
       const st = get().byTab[tabId];
       const ctx = ctxs.get(tabId);
-      if (!st || !ctx) return;
+      if (!st || !ctx || ctx.sid !== tab.sessionId) return;
+      const turn = ctx.turn;
 
       // 1. Waiting for approval: reject/ignore the pending proposal and inject user guidance in one round.
       if (st.phase === "awaiting_approval") {
         if (st.pendingTool) {
           const decided = await kit.commitDecision(tabId, "rejected");
-          if (!decided) return;
+          if (!decided || get().byTab[tabId]?.pendingTool !== decided.tool) return;
           patch(tabId, {
             pendingTool: null,
             verdict: null,
@@ -254,6 +262,7 @@ export const useAgentStore = create<AgentStore>((set, get) => {
           } catch {
             /* 审计写入失败不阻断用户引导 */
           }
+          if (ctxs.get(tabId) !== ctx || ctx.turn !== turn) return;
           kit.pushEntry(tabId, { kind: "user", text: trimmed });
           await kit.chat(tabId);
           return;
@@ -472,7 +481,14 @@ export const useAgentStore = create<AgentStore>((set, get) => {
     resume: async (tabId, tab) => {
       const st = get().byTab[tabId];
       const ctx = ctxs.get(tabId);
-      if (!ctx || !st?.task || st.task.status !== "paused" || !["idle", "paused"].includes(st.phase)) return;
+      if (
+        !ctx ||
+        ctx.sid !== tab.sessionId ||
+        !st?.task ||
+        st.task.status !== "paused" ||
+        !["idle", "paused"].includes(st.phase)
+      )
+        return;
       if (st.task.operation && !["verified", "rolled-back"].includes(st.task.operation.stage)) {
         await kit.prepareOperationStep(
           tabId,
@@ -544,7 +560,7 @@ export const useAgentStore = create<AgentStore>((set, get) => {
     approve: async (tabId) => {
       const decided = await kit.commitDecision(tabId, "approved");
       if (!decided) return;
-      await kit.execute(tabId, decided.tool.command);
+      await kit.execute(tabId, decided.tool, decided.tool.command, "approved");
     },
 
     modify: async (tabId, newCmd) => {
@@ -552,21 +568,23 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       if (!cmd) return;
       const decided = await kit.commitDecision(tabId, "modified");
       if (!decided) return;
-      await kit.execute(tabId, cmd);
+      await kit.execute(tabId, decided.tool, cmd, "modified");
     },
 
     reject: async (tabId) => {
       const decided = await kit.commitDecision(tabId, "rejected");
-      if (!decided) return;
+      if (!decided || get().byTab[tabId]?.pendingTool !== decided.tool) return;
       const ctx = ctxs.get(tabId);
       if (!ctx) return;
       ctx.decidingTool = null;
+      const turn = ctx.turn;
       patch(tabId, { pendingTool: null, phase: "thinking" });
       try {
         await ipc.auditReject(ctx.sid, decided.tool.command, get().byTab[tabId]?.dbSessionId);
+        if (ctxs.get(tabId) !== ctx || ctx.turn !== turn) return;
         await kit.chat(tabId); // windowedHistory 对尾部 rejected intent 合成「用户拒绝」tool 回执
       } catch (e) {
-        kit.failToIdle(tabId, "对话失败：", e);
+        if (ctxs.get(tabId) === ctx && ctx.turn === turn) kit.failToIdle(tabId, "对话失败：", e);
       }
     },
 
@@ -574,6 +592,10 @@ export const useAgentStore = create<AgentStore>((set, get) => {
       const ctx = ctxs.get(tabId);
       if (!ctx) return;
       if (ctx.stopping) return ctx.stopping;
+      if (ctx.beforeDispatch) {
+        kit.checkpoint(tabId, ctx.beforeDispatch);
+        ctx.beforeDispatch = undefined;
+      }
       const execution = ctx.execution;
       const batchExecution = ctx.batchExecution;
       const chatPending = ctx.chatPending;

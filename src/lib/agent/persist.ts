@@ -1,7 +1,7 @@
 // Durable conversation records: lazily created DB session, ordered appends, restore.
 import { ipc } from "../ipc";
 import { useToastStore } from "../../stores/toast";
-import { restoreOperation } from "../agentOperations";
+import { planTask, restoreOperation } from "../agentOperations";
 import type { AgentMessageRow } from "../types";
 import type { AgentTask, Entry, FeedbackRecord, TaskRecord } from "../agentContext";
 import { ctxs, roleForEntry, type Kit, type Persisted, type RecipientRecord, type TabCtx } from "./runtime";
@@ -109,6 +109,8 @@ export function rebuildConversation(rows: AgentMessageRow[]): Rebuilt {
       ) {
         out.task = {
           ...t,
+          // 旧快照只在恢复时补齐一次意图，验收时不再猜测。
+          intent: t.intent ?? planTask(t.goal, t.workflow).intent,
           operation: restoreOperation(t.operation),
           entryStart:
             Number.isSafeInteger(t.entryStart) && t.entryStart! >= 0 && t.entryStart! <= entries.length

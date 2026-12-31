@@ -21,7 +21,7 @@ export type WorkspacePage =
       section: "last" | "model" | "mcp" | "update" | "backup" | "sync" | "usage" | "about" | "experimental";
     };
 
-export type AppOverlay = "palette" | "quick" | "playbook" | "workspaces";
+export type AppOverlay = "palette" | "quick" | "jumpserver" | "playbook" | "workspaces";
 
 export function useWorkspaceNavigation() {
   const [page, setPage] = useState<WorkspacePage>({ kind: "workspace" });
@@ -135,6 +135,7 @@ export function useWorkspaceNavigation() {
     returnFromCompose,
     paletteOpen: overlay === "palette",
     quickOpen: overlay === "quick",
+    jumpServerOpen: overlay === "jumpserver",
     playbookOpen: overlay === "playbook",
     workspacesOpen: overlay === "workspaces",
     openOverlay,

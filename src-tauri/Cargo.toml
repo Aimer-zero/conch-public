@@ -39,7 +39,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time", "process", "fs", "io-util", "net"] }
 getrandom = "0.3"
 # M3 Task 4：LLM SSE 流式转发（OpenAI 兼容）
-reqwest = { version = "0.12", features = ["json", "rustls-tls-manual-roots", "stream"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls-manual-roots", "stream", "cookies"] }
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 russh-sftp = "3.0.1"
@@ -63,6 +63,8 @@ conch-relay = { path = "../crates/conch-relay" }
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 url = "2"
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 if-addrs = "0.15.0"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }

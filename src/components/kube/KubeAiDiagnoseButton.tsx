@@ -54,6 +54,7 @@ export function KubeAiDiagnoseButton({
       askAi({
         kubeScope: { ...scope, namespace: pod.namespace || scope.namespace },
         prompt: ctx.prompt,
+        intent: ctx.redactedEvidence.trim() ? "advice" : "diagnose",
         selection: ctx.redactedEvidence,
         autoSend: true,
       });

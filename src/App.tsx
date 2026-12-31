@@ -25,6 +25,8 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HostForm } from "./components/HostForm";
+import { JumpServerDialog } from "./components/host/JumpServerDialog";
+import { OPEN_JUMP_SERVER_EVENT } from "./lib/jumpServer";
 import { HostKeyDialog } from "./components/HostKeyDialog";
 import { HostManager } from "./components/HostManager";
 import { HostStatusStrip } from "./components/HostStatusStrip";
@@ -181,12 +183,18 @@ export default function App({ onStartupReady }: { onStartupReady?: () => void })
     returnFromCompose,
     paletteOpen,
     quickOpen,
+    jumpServerOpen,
     playbookOpen,
     workspacesOpen,
     openOverlay,
     closeOverlay,
     closeOverlays,
   } = useWorkspaceNavigation();
+  useEffect(() => {
+    const open = () => openOverlay("jumpserver");
+    window.addEventListener(OPEN_JUMP_SERVER_EVENT, open);
+    return () => window.removeEventListener(OPEN_JUMP_SERVER_EVENT, open);
+  }, [openOverlay]);
   const [workspaceActive, setWorkspaceActive] = useState(false);
   const [keepFiles, setKeepFiles] = useState(false);
   const [keepDatabase, setKeepDatabase] = useState(false);
@@ -1605,6 +1613,16 @@ export default function App({ onStartupReady }: { onStartupReady?: () => void })
         />
       )}
       {paletteOpen && <CommandPalette actions={actions} onClose={() => closeOverlay("palette")} />}
+      {jumpServerOpen && (
+        <JumpServerDialog
+          onClose={() => closeOverlay("jumpserver")}
+          onConnect={(connection) => {
+            closeOverlay("jumpserver");
+            if (!navigationLocked) closePage();
+            void useSessionStore.getState().openJumpServerTab(connection);
+          }}
+        />
+      )}
       {quickOpen && (
         <HostForm
           quick

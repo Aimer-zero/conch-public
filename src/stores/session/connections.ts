@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand";
 import { diagnostic } from "../../lib/diagnostics";
 import { errMsg } from "../../lib/error";
 import { ipc } from "../../lib/ipc";
+import { jumpServer, jumpServerError, requestJumpServerLogin } from "../../lib/jumpServer";
 import { shellParityIpc } from "../../lib/shellParityIpc";
 import { useBroadcastStore } from "../../lib/broadcastInput";
 import { readLastTerminalDirectory } from "../../lib/terminalContext";
@@ -35,6 +36,7 @@ export function createConnectionActions(
   | "reconnectTab"
   | "reconnectTabWithHost"
   | "openLocalTab"
+  | "openJumpServerTab"
   | "openSshTab"
   | "cloneSshTab"
   | "closeTab"
@@ -162,6 +164,11 @@ export function createConnectionActions(
         reconnecting.get(tab.sessionId)?.abort();
         reconnecting.delete(tab.sessionId);
       } else if (!["closed", "failed"].includes(tab.status) || reconnecting.has(tab.sessionId)) {
+        return;
+      }
+      if (tab.protocol === "jumpserver") {
+        // 每次连接都需要重新登录并选择资产，不能回退到通用 SSH 重连。
+        requestJumpServerLogin();
         return;
       }
       if (tab.restoreIssue) {
@@ -527,6 +534,51 @@ export function createConnectionActions(
           errMsg(e),
         );
         return null;
+      }
+    },
+    openJumpServerTab: async (connection) => {
+      const sid = `jms:${crypto.randomUUID()}`;
+      // 一次性登录句柄只保留在当前调用内，不进入标签、工作区或主机记录。
+      const tab: Tab = {
+        id: nextId(),
+        sessionId: sid,
+        kind: "ssh",
+        protocol: "jumpserver",
+        title: `${connection.asset.label} · ${connection.account.label}`,
+        status: "connecting",
+        view: "shell",
+        singlePty: true,
+        disableMonitoring: true,
+      };
+      const abandoned = () => closing.has(sid) || !get().tabs.some((t) => t.sessionId === sid);
+      let consumed = false;
+      try {
+        if (!(await insertTab(tab, false, set, get))) return;
+        await Promise.all([watchExit(sid, set, get), waitForTerminalReady(sid)]);
+        if (abandoned()) return;
+        await jumpServer.open(sid, connection);
+        consumed = true;
+        if (abandoned()) {
+          await ipc.sessionClose(sid);
+          return;
+        }
+        set({
+          tabs: get().tabs.map((t) =>
+            t.sessionId === sid && t.status === "connecting" ? { ...t, status: "open" as const } : t,
+          ),
+        });
+      } catch (error) {
+        exitUnlisteners.get(sid)?.();
+        exitUnlisteners.delete(sid);
+        if (!abandoned()) {
+          fail(
+            set,
+            { tabs: get().tabs.map((t) => (t.sessionId === sid ? { ...t, status: "failed" as const } : t)) },
+            jumpServerError(error),
+          );
+        }
+      } finally {
+        if (!consumed) await jumpServer.logout(connection.handle);
       }
     },
     cloneSshTab: async (sourceTabId, placement = false) => {

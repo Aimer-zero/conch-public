@@ -18,6 +18,9 @@ pub(super) async fn exec_readonly(shared: &ServerShared, name: &str, args: &Valu
             .map_err(|e| ("-".into(), name.into(), true, e))?;
         let command = str_arg(args, "command")
             .map_err(|e| (sid.into(), name.into(), true, e))?;
+        if crate::mcp::jumpserver::reserved_sid(sid) {
+            return crate::mcp::jumpserver::exec_readonly(shared, sid, command, args).await;
+        }
         let session = match check_session_scope(shared, sid) {
             Ok(s) => s,
             Err(reason) => return Err((sid.into(), command.into(), true, reason)),

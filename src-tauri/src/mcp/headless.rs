@@ -199,6 +199,11 @@ impl HeadlessMcpBackend {
             .any(|allowed| allowed == &id_str || allowed == &alias_lower || allowed == &host_lower)
     }
 
+    fn can_use_jumpserver(&self) -> bool {
+        // Web 临时授权无法绑定 --hosts 中的持久化 SSH 主机，限定主机时一律拒绝。
+        self.desktop_profile && self.host_allowlist.is_empty()
+    }
+
     fn parse_host_id_from_sid(&self, sid: &str) -> Result<Option<i64>, String> {
         let trimmed = sid.trim();
         if trimmed == "local" {
@@ -642,6 +647,11 @@ impl McpBackend for HeadlessMcpBackend {
         target_sids: Vec<String>,
     ) -> BoxFuture<'a, Result<Vec<McpSessionInfo>, String>> {
         Box::pin(async move {
+            let web_only = super::jumpserver::only_web_targets(&target_sids);
+            let mut web_grants = Vec::new();
+            if web_only && !self.can_use_jumpserver() {
+                return Ok(web_grants);
+            }
             // Query Desktop Conch FIRST so live desktop SSH sessions are probed on Desktop Conch
             // and we never trigger redundant headless Keychain dials for hosts already open in GUI!
             let desktop_by_host: HashMap<i64, McpSessionInfo> = if let Some(desktop_sessions) =
@@ -650,6 +660,10 @@ impl McpBackend for HeadlessMcpBackend {
             {
                 let mut map: HashMap<i64, McpSessionInfo> = HashMap::new();
                 for ds in desktop_sessions {
+                    if self.can_use_jumpserver() && super::jumpserver::live_grant(&ds) {
+                        web_grants.push(ds);
+                        continue;
+                    }
                     if ds.kind == "ssh"
                         && ds.host_id > 0
                         && ds.connection_mode == "desktop_terminal"
@@ -669,6 +683,9 @@ impl McpBackend for HeadlessMcpBackend {
                 HashMap::new()
             };
 
+            if web_only {
+                return Ok(web_grants);
+            }
             if probe {
                 let pooled_targets: Vec<(i64, Arc<russh::client::Handle<SshHandler>>, bool)> = {
                     let guard = self.pool.lock().await;
@@ -717,6 +734,9 @@ impl McpBackend for HeadlessMcpBackend {
                     let mut explicit_ids = Vec::new();
                     for raw_s in &target_sids {
                         let q = raw_s.trim();
+                        if super::jumpserver::reserved_sid(q) {
+                            continue;
+                        }
                         let matched_ids: Vec<i64> = if let Ok(Some(hid)) = self.parse_host_id_from_sid(q) {
                             vec![hid]
                         } else {
@@ -793,6 +813,7 @@ impl McpBackend for HeadlessMcpBackend {
                     }
                 }
             }
+            sessions.extend(web_grants);
             Ok(sessions)
         })
     }
@@ -812,7 +833,14 @@ impl McpBackend for HeadlessMcpBackend {
     }
 
     fn check_readonly_exec(&self, sid: &str, command: &str) -> Result<(), String> {
-        let host_id = self.parse_host_id_from_sid(sid)?.unwrap_or(0);
+        let host_id = if super::jumpserver::reserved_sid(sid) {
+            if !self.can_use_jumpserver() {
+                return Err(super::jumpserver::UNAVAILABLE.into());
+            }
+            0
+        } else {
+            self.parse_host_id_from_sid(sid)?.unwrap_or(0)
+        };
         if agent_policy::is_sensitive_command(command) {
             return Err("命令涉及敏感凭据或受保护路径，MCP 只读服务已拒绝。".into());
         }

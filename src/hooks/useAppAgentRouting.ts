@@ -40,6 +40,12 @@ export function useAppAgentRouting(tabs: Tab[], activeId: string | null, openWor
       useToastStore.getState().push("error", translate("app.agentSshDisconnected"));
       return;
     }
+    const diagnostic = !!req.kubeScope || !!req.intent;
+    const state = useAgentStore.getState().byTab[target.id];
+    if (diagnostic && state && !["idle", "paused"].includes(state.phase)) {
+      useToastStore.getState().push("error", translate("agent.taskBusy"));
+      return;
+    }
     openWorkspaceRef.current();
     useSessionStore.getState().setActive(target.id);
     useSessionStore.getState().setView(target.id, "agent");
@@ -50,7 +56,7 @@ export function useAppAgentRouting(tabs: Tab[], activeId: string | null, openWor
       await useAgentStore.getState().switchSession(target.id, target, choice.sessionId);
     }
     if (
-      req.kubeScope &&
+      diagnostic &&
       useAgentStore.getState().byTab[target.id]?.target?.id &&
       useAgentStore.getState().byTab[target.id]?.target?.id !== "host"
     ) {
@@ -62,11 +68,27 @@ export function useAppAgentRouting(tabs: Tab[], activeId: string | null, openWor
       }
     }
     const latest = useSessionStore.getState().tabs.find((t) => t.id === targetId);
-    if (!latest || latest.status !== "open" || latest.sessionId !== target.sessionId) {
+    const current = useAgentStore.getState().byTab[target.id];
+    if (
+      !latest ||
+      latest.status !== "open" ||
+      latest.sessionId !== target.sessionId ||
+      latest.hostId !== target.hostId ||
+      latest.kind !== target.kind ||
+      (diagnostic && current?.target && current.target.id !== "host") ||
+      (choice.mode === "session" && current?.dbSessionId !== choice.sessionId)
+    ) {
       useToastStore.getState().push("error", translate("app.agentSshDisconnected"));
       return;
     }
-    const ctx = req.selection ? { selection: req.selection } : undefined;
+    const ctx =
+      diagnostic || req.selection
+        ? {
+            ...(req.selection ? { selection: req.selection } : {}),
+            ...(diagnostic ? { intent: req.intent ?? ("diagnose" as const) } : {}),
+            ...(req.kubeScope ? { kubeScope: { ...req.kubeScope } } : {}),
+          }
+        : undefined;
     if (req.autoSend === false) {
       const draftWithSelection =
         req.selection && req.selection !== "(no response yet)"
@@ -75,7 +97,7 @@ export function useAppAgentRouting(tabs: Tab[], activeId: string | null, openWor
       setAgentDrafts((s) => ({ ...s, [target.id]: draftWithSelection }));
       return;
     }
-    await useAgentStore.getState().send(target.id, target, req.prompt, ctx);
+    await useAgentStore.getState().send(target.id, latest, req.prompt, ctx);
   };
   useEffect(() => {
     const onAsk = (event: Event) => {
@@ -108,7 +130,14 @@ export function useAppAgentRouting(tabs: Tab[], activeId: string | null, openWor
           if (origin) {
             const current = useSessionStore.getState();
             const matches = current.tabs.filter((t) => k3sSessionMatches(origin!, t));
-            const remote = matches.find((t) => t.id === current.activeId) ?? matches[0];
+            const remote = req.sessionId
+              ? matches.find((t) => t.sessionId === req.sessionId)
+              : (matches.find((t) => t.id === current.activeId) ??
+                (matches.length === 1 ? matches[0] : undefined));
+            if (!remote && !req.sessionId && matches.length > 1) {
+              useToastStore.getState().push("error", translate("agent.taskAmbiguous"));
+              return;
+            }
             if (!remote || (req.sessionId && req.sessionId !== remote.sessionId)) {
               useToastStore.getState().push("error", translate("app.agentSshDisconnected"));
               return;
@@ -150,6 +179,8 @@ export function useAppAgentRouting(tabs: Tab[], activeId: string | null, openWor
           useToastStore.getState().push("error", translate("app.agentSshDisconnected"));
           return;
         }
+        // 选择历史对话期间标签可能重连。固定最初解析出的会话，禁止按标签号重新选机。
+        req = { ...req, sessionId: target.sessionId };
         await useAgentStore.getState().attach(target.id, target);
         const st = useAgentStore.getState().byTab[target.id];
         const hasExisting = !!st && (st.entries.length > 0 || !["idle", "paused"].includes(st.phase));

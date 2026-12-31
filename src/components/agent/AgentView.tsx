@@ -4,8 +4,7 @@ import { useSessionStore } from "../../stores/sessions";
 import { IntentCard } from "./IntentCard";
 import { SummaryBlock } from "./SummaryBlock";
 import { Plus } from "lucide-react";
-import { getHostEnv } from "../../lib/pasteGuard";
-import { isProductionClusterContext } from "../../lib/kubeClusterPrefs";
+import { needsProductionConfirmation } from "../../lib/agent/approval";
 import { ipc } from "../../lib/ipc";
 import type { ChatImage } from "../../lib/types";
 import { useI18nStore, tr } from "../../lib/i18n";
@@ -141,14 +140,8 @@ export function AgentView({
       if (inEditable && e.target !== inputRef.current) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         if (inEditable && (inputRef.current?.value.trim().length ?? 0) > 0) return;
-        const isProdWrite =
-          !!s.pendingTool &&
-          ((!!tab.hostId && getHostEnv(tab.hostId) === "prod") ||
-            isProductionClusterContext(s.pendingTool.command) ||
-            isProductionClusterContext(s.context?.executionTarget)) &&
-          !s.pendingTool.review?.readOnly &&
-          !s.pendingTool.review?.readOnlyTool &&
-          s.verdict?.level !== "safe";
+        if (s.pendingTool && !s.verdict) return;
+        const isProdWrite = needsProductionConfirmation(tab.hostId, s);
         if (isProdWrite) {
           useToastStore
             .getState()
@@ -333,15 +326,7 @@ export function AgentView({
     : "输入自然语言或命令，AI 将智能响应";
 
   const pendingShow = st.pendingTool !== null && st.phase === "awaiting_approval";
-  const prodWritePending =
-    pendingShow &&
-    !!st.pendingTool &&
-    ((!!tab.hostId && getHostEnv(tab.hostId) === "prod") ||
-      isProductionClusterContext(st.pendingTool.command) ||
-      isProductionClusterContext(st.context?.executionTarget)) &&
-    !st.pendingTool.review?.readOnly &&
-    !st.pendingTool.review?.readOnlyTool &&
-    st.verdict?.level !== "safe";
+  const prodWritePending = pendingShow && needsProductionConfirmation(tab.hostId, st);
 
   const queuedView = st.queued?.length ? (
     <QueuedMessages
@@ -383,6 +368,7 @@ export function AgentView({
     pendingShow && st.pendingTool ? (
       <IntentCard
         pending
+        reviewing={!st.verdict}
         requireDoubleConfirm={prodWritePending}
         title={st.pendingTool.title}
         command={st.pendingTool.command}

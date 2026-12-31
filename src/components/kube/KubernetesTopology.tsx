@@ -317,6 +317,7 @@ export function KubernetesTopology({
       askAi({
         kubeScope: targetScope,
         prompt: ctx.prompt,
+        intent: ctx.redactedEvidence.trim() ? "advice" : "diagnose",
         selection: ctx.redactedEvidence,
         autoSend: true,
       });

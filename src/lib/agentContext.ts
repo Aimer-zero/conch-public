@@ -1,7 +1,12 @@
 import type { AssistantReplay, ChatImage, ExternalMcpCallMeta, LlmMsg, Verdict } from "./types";
 import type { ShellDirectory, ShellState } from "./terminalContext";
 
+export type TaskIntent = "diagnose" | "advice" | "change" | "chat";
+
 export interface UserContext {
+  /** 面板入口可请求现场诊断或基于已有证据的建议，不能借此授权变更。 */
+  intent?: "diagnose" | "advice";
+  kubeScope?: import("./kube").KubeScope;
   projectId?: string;
   executionScope?: string;
   project?: ReturnType<typeof import("./projects").projectContext>;
@@ -17,6 +22,9 @@ export interface UserContext {
 }
 
 export interface AgentTask {
+  intent?: TaskIntent;
+  binding?: { targetId: string; executionTarget: string; executionScope: string };
+  kubeScope?: import("./kube").KubeScope;
   id: string;
   goal: string;
   status: "running" | "paused" | "finished";

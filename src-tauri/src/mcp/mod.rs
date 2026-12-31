@@ -15,6 +15,7 @@ pub(crate) mod desktop_bridge;
 pub mod headless;
 mod helm;
 pub mod jobs;
+mod jumpserver;
 pub(crate) mod kube_ops;
 pub mod prom;
 pub mod proposals;
@@ -371,7 +372,7 @@ pub struct McpSessionInfo {
     /// Exact blocker & remediation hint when `can_execute == Some(false)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_blocker: Option<String>,
-    /// `"desktop_terminal" | "on_demand_ssh" | "local_terminal" | "on_demand_local"`
+    /// `"desktop_terminal" | "on_demand_ssh" | "local_terminal" | "on_demand_local" | "jumpserver_web"`
     #[serde(default = "default_connection_mode")]
     pub connection_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -649,6 +650,15 @@ pub(crate) trait McpBackend: Send + Sync + 'static {
         false
     }
     fn check_readonly_exec(&self, sid: &str, command: &str) -> Result<(), String>;
+    /// Web 授权只在桌面端可执行，永不回退到 SSH、本地 shell 或后台任务。
+    fn exec_jumpserver_readonly<'a>(
+        &'a self,
+        _sid: &'a str,
+        _command: &'a str,
+        _timeout_secs: u64,
+    ) -> BoxFuture<'a, Result<ExecResult, String>> {
+        Box::pin(async { Err(jumpserver::UNAVAILABLE.into()) })
+    }
     fn check_denial_only(&self, sid: &str, command: &str) -> Result<(), String>;
     fn check_host_job_policy(
         &self,

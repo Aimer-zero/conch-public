@@ -1,58 +1,88 @@
 // The execution half of the loop: dispatch one approved step, record its result, then
 // continue with the next model round — unless the result is unknown or a check failed.
+import { translate } from "../i18n";
+import { intentEntry, isProductionTarget } from "./approval";
 import { ipc } from "../ipc";
-import { isInspection, isNginxConfigTest } from "../inspection";
+import { isInspection, isNginxConfigTest, matchesKubeScope } from "../inspection";
 import { readShellState, environmentWarnings } from "../terminalContext";
 import { checkPassed, validateNginxChange } from "../agentOperations";
 import type { ProposedCommand } from "../types";
 import { invokeExternalMcpTool } from "./mcpClientTools";
-import { ctxs, errMsg, MAX_STEPS_PER_TURN, type Kit } from "./runtime";
+import { ctxs, errMsg, MAX_STEPS_PER_TURN, type AgentState, type TabCtx, type Kit } from "./runtime";
+
+/** 单条命令、MCP 和并行查询在真正派发前都必须核对同一份任务快照。 */
+async function verifyDispatch(ctx: TabCtx, state: AgentState) {
+  await ctx.persistQueue;
+  if (ctx.restore && ctx.persistFailed)
+    throw new Error("任务记录保存失败，命令未派发。请检查本机存储并重新打开连接，再核实任务状态后继续。");
+  const [target, scope, foreground] = await Promise.all([
+    ipc.sessionExecutionTarget(ctx.sid, ctx.targetId),
+    ipc.sessionProjectScope(ctx.sid, ctx.targetId),
+    ctx.targetId === "host" && ctx.kind === "local" ? ipc.sessionForegroundProcess(ctx.sid) : null,
+  ]);
+  const expected = state.task?.binding;
+  if (
+    !target ||
+    !scope ||
+    (expected &&
+      (ctx.targetId !== expected.targetId ||
+        expected.executionTarget !== target ||
+        expected.executionScope !== scope)) ||
+    target !== state.context?.executionTarget ||
+    scope !== state.context?.executionScope
+  )
+    throw new Error(translate("agent.taskChanged"));
+  const shell = ctx.targetId === "host" ? readShellState(ctx.sid) : undefined;
+  if (
+    environmentWarnings(shell, foreground).some(
+      (warning) => !state.context?.environmentWarnings?.includes(warning),
+    )
+  )
+    throw new Error("交互 Shell 的身份或环境在提议后发生了变化；本条未执行，请重新发送目标以核实环境。");
+}
 
 export function installExecution(kit: Kit) {
   const { get, patch } = kit;
   const fail: Kit["failToIdle"] = (tabId, prefix, e) => kit.failToIdle(tabId, prefix, e);
-  // If pre-execution checks abort BEFORE dispatching execCommand, flip the trailing intent from
-  // approved/auto to blocked with the exact reason so subsequent LLM turns know it never ran.
-  const failBeforeExec = (tabId: string, command: string, prefix: string, e: unknown) => {
-    const st = get().byTab[tabId];
-    if (st?.entries.length) {
-      const lastIdx = st.entries.length - 1;
-      const last = st.entries[lastIdx];
-      if (
-        last.kind === "intent" &&
-        last.command === command &&
-        (last.outcome === "approved" || last.outcome === "auto" || last.outcome === "modified")
-      ) {
-        const next = [...st.entries];
-        next[lastIdx] = {
-          ...last,
-          outcome: "blocked",
-          explanation: `${prefix}${errMsg(e)}`,
-        };
-        patch(tabId, { entries: next });
-      }
-    }
-    fail(tabId, prefix, e);
-  };
 
-  // 审批闭环的执行半环：exec → output 落块 → 护栏判定 → role:tool 回传续跑
-  kit.execute = async (tabId, executedCmd, automatic = false) => {
-    // 幂等守卫：仅待审批态可进入执行。同一审批决策即使被两条路径触发
-    // （如修改框 ⌘↵ 的 modify+approve 竞态），第二条在 phase 已切换后直接返回
+  kit.execute = async (tabId, tool, executedCmd, outcome) => {
     const cur = get().byTab[tabId];
-    if (!cur || cur.phase !== "awaiting_approval" || !cur.pendingTool) return;
-    patch(tabId, { phase: "executing", pendingTool: null });
     const ctx = ctxs.get(tabId);
-    if (!ctx) return;
-    ctx.decidingTool = null;
-    const tool = cur.pendingTool;
+    if (!ctx || cur?.phase !== "awaiting_approval" || cur.pendingTool !== tool || !cur.verdict) return;
+    const level = cur.verdict.level;
+    const automatic = outcome === "auto";
     const turn = ctx.turn;
     const stale = () => ctxs.get(tabId) !== ctx || ctx.turn !== turn;
+    patch(tabId, { phase: "executing", pendingTool: null, verdict: null });
+    ctx.decidingTool = null;
+    // 审批只是用户决策。所有前置检查通过后才记录派发，避免恢复历史时冒出虚假的「已同意」。
+    const failBeforeExec = (prefix: string, error: unknown) => {
+      if (stale()) return;
+      if (ctx.beforeDispatch) {
+        kit.checkpoint(tabId, ctx.beforeDispatch);
+        ctx.beforeDispatch = undefined;
+      }
+      kit.pushEntry(tabId, intentEntry(tool, level, "blocked", prefix + errMsg(error)));
+      fail(tabId, prefix, error);
+    };
+    const ready = async () => {
+      try {
+        await verifyDispatch(ctx, cur);
+        return !stale();
+      } catch (error) {
+        failBeforeExec("无法核实执行环境：", error);
+        return false;
+      }
+    };
     if (tool.mcpCall) {
       ctx.requestId = undefined;
       kit.checkpoint(tabId, { currentStep: tool.title });
-      await ctx.persistQueue;
-      if (stale()) return;
+      if (executedCmd !== tool.command) {
+        failBeforeExec("", new Error(translate("agent.taskMcpInvalid")));
+        return;
+      }
+      if (!(await ready()) || stale()) return;
+      kit.pushEntry(tabId, intentEntry(tool, level, outcome));
       try {
         // Only explicit human approval sets approved=true; auto-execution passes approved=false so Rust strictly enforces readonly_tools.
         const approved = !automatic;
@@ -72,7 +102,7 @@ export function installExecution(kit: Kit) {
         kit.checkpoint(tabId, {
           completedCommands: (get().byTab[tabId]?.task?.completedCommands ?? 0) + 1,
           recoveryRequired: !!ctx.recovering,
-          ...(cur.task?.workflow && tool.mcpCall.readOnly && res.code === 0 ? { inspected: true } : {}),
+          ...(tool.mcpCall.readOnly && res.code === 0 ? { inspected: true } : {}),
         });
         const st = get().byTab[tabId];
         if (!st) return;
@@ -123,38 +153,46 @@ export function installExecution(kit: Kit) {
       }
       return;
     }
+    if (!matchesKubeScope(executedCmd, cur.task?.kubeScope, ctx.kind === "local")) {
+      failBeforeExec("", new Error(translate("agent.taskWrongScope")));
+      return;
+    }
     let review = tool.review;
     if (executedCmd !== tool.command) {
       try {
         review = await ipc.agentPrepare(ctx.sid, executedCmd, tool.workingDirectory, ctx.targetId);
         if (stale()) return;
       } catch (error) {
-        if (!stale()) failBeforeExec(tabId, tool.command, "未执行：", error);
+        if (!stale()) failBeforeExec("未执行：", error);
         return;
       }
     }
-    if (cur.task?.workflow && tool.checkpoint?.stage === "inspect" && executedCmd !== tool.command) {
+    const productionEdit =
+      executedCmd !== tool.command &&
+      (isProductionTarget(ctx.hostId, tool.command, cur.context?.executionTarget) ||
+        isProductionTarget(ctx.hostId, executedCmd, cur.context?.executionTarget));
+    if (executedCmd !== tool.command && (tool.checkpoint?.stage === "inspect" || productionEdit)) {
       try {
         const verdict = await ipc.rulesTest(executedCmd);
         if (stale()) return;
         if (!isInspection(executedCmd, verdict, review)) {
           failBeforeExec(
-            tabId,
-            tool.command,
             "",
-            new Error("检查步骤只能改为只读白名单命令；修改操作需另行制定验证和回滚方案，本条未执行。"),
+            new Error(
+              productionEdit
+                ? translate("agent.taskProdEdit")
+                : "检查步骤只能改为只读白名单命令；修改操作需另行制定验证和回滚方案，本条未执行。",
+            ),
           );
           return;
         }
       } catch (error) {
-        if (!stale()) failBeforeExec(tabId, tool.command, "检查命令裁决失败：", error);
+        if (!stale()) failBeforeExec("检查命令裁决失败：", error);
         return;
       }
     }
     if (tool.operationStep && executedCmd !== tool.command) {
       failBeforeExec(
-        tabId,
-        tool.command,
         "",
         new Error("检查点命令与已确认的验证、回滚方案绑定，修改后需重新制定方案；本条未执行。"),
       );
@@ -163,15 +201,13 @@ export function installExecution(kit: Kit) {
     if (cur.task?.workflow && tool.checkpoint?.stage === "change") {
       if (executedCmd !== tool.command) {
         failBeforeExec(
-          tabId,
-          tool.command,
           "",
           new Error("修改命令后需重新制定验证和回滚方案；本条未执行，请在对话中说明修改后的目标。"),
         );
         return;
       }
       if (!cur.task.inspected || !tool.checkpoint.plan) {
-        failBeforeExec(tabId, tool.command, "", new Error("变更前的检查或验证方案不完整，未执行。"));
+        failBeforeExec("", new Error("变更前的检查或验证方案不完整，未执行。"));
         return;
       }
       let nginxConfigTest: string | undefined;
@@ -201,10 +237,11 @@ export function installExecution(kit: Kit) {
           }
         }
       } catch (error) {
-        if (!stale()) failBeforeExec(tabId, tool.command, "变更前检查失败：", error);
+        if (!stale()) failBeforeExec("变更前检查失败：", error);
         return;
       }
       if (stale()) return;
+      ctx.beforeDispatch = { operation: cur.task.operation };
       kit.checkpoint(tabId, {
         operation: {
           command: executedCmd,
@@ -220,88 +257,35 @@ export function installExecution(kit: Kit) {
     if (tool.operationStep === "rollback") {
       const operation = cur.task?.operation;
       if (!operation?.plan.rollback) {
-        failBeforeExec(tabId, tool.command, "", new Error("没有可用的回滚方案。"));
+        failBeforeExec("", new Error("没有可用的回滚方案。"));
         return;
       }
+      ctx.beforeDispatch = { operation };
       kit.checkpoint(tabId, { operation: { ...operation, stage: "rolling-back", rollbackStarted: true } });
     }
     const id = crypto.randomUUID();
     ctx.requestId = undefined;
     kit.checkpoint(tabId, { currentStep: tool.title });
-    await ctx.persistQueue;
-    if (stale()) return;
-    if (ctx.restore && ctx.persistFailed) {
-      failBeforeExec(
-        tabId,
-        tool.command,
-        "",
-        new Error("任务记录保存失败，命令未派发。请检查本机存储并重新打开连接，再核实任务状态后继续。"),
-      );
-      return;
-    }
     if (ctx.recovering && tool.operationStep !== "rollback") {
       try {
         const verdict = await ipc.rulesTest(executedCmd);
         if (stale()) return;
         if (!isInspection(executedCmd, verdict, review)) {
-          failBeforeExec(
-            tabId,
-            tool.command,
-            "",
-            new Error("恢复任务的第一步必须是只读检查，请先核实上次操作的实际状态。"),
-          );
+          failBeforeExec("", new Error("恢复任务的第一步必须是只读检查，请先核实上次操作的实际状态。"));
           return;
         }
       } catch (error) {
-        if (!stale()) failBeforeExec(tabId, tool.command, "恢复检查失败：", error);
+        if (!stale()) failBeforeExec("恢复检查失败：", error);
         return;
       }
     }
-    try {
-      const target = await ipc.sessionExecutionTarget(ctx.sid, ctx.targetId);
-      const scope = await ipc.sessionProjectScope(ctx.sid, ctx.targetId);
-      if (stale()) return;
-      if (
-        (cur.context?.executionTarget && target !== cur.context.executionTarget) ||
-        (cur.context?.executionScope && scope !== cur.context.executionScope)
-      ) {
-        failBeforeExec(
-          tabId,
-          tool.command,
-          "",
-          new Error("执行目标在提议后发生了变化；本条未执行，请重新核实。"),
-        );
-        return;
-      }
-      const foreground =
-        ctx.targetId === "host" && ctx.kind === "local" ? await ipc.sessionForegroundProcess(ctx.sid) : null;
-      if (stale()) return;
-      const warnings = environmentWarnings(
-        ctx.targetId === "host" ? readShellState(ctx.sid) : undefined,
-        foreground,
-      );
-      if (warnings.some((warning) => !cur.context?.environmentWarnings?.includes(warning))) {
-        failBeforeExec(
-          tabId,
-          tool.command,
-          "",
-          new Error("交互 Shell 的身份或环境在提议后发生了变化；本条未执行，请重新发送目标以核实环境。"),
-        );
-        return;
-      }
-    } catch (error) {
-      if (!stale()) failBeforeExec(tabId, tool.command, "无法核实执行环境：", error);
+    if (!review?.ticket || review.blocked) {
+      failBeforeExec("未执行：", new Error(review?.blocked ?? "执行审批尚未就绪，请重新提议命令"));
       return;
     }
-    if (stale()) return;
-    try {
-      if (!review?.ticket || review.blocked)
-        throw new Error(review?.blocked ?? "执行审批尚未就绪，请重新提议命令");
-    } catch (error) {
-      failBeforeExec(tabId, tool.command, "未执行：", error);
-      return;
-    }
-    if (stale()) return;
+    if (!(await ready()) || stale()) return;
+    ctx.beforeDispatch = undefined;
+    kit.pushEntry(tabId, intentEntry(tool, level, outcome));
     const execution = {
       id,
       result: ipc.execCommand(
@@ -357,8 +341,7 @@ export function installExecution(kit: Kit) {
       kit.checkpoint(tabId, {
         completedCommands: (get().byTab[tabId]?.task?.completedCommands ?? 0) + 1,
         recoveryRequired: !!ctx.recovering,
-        ...(cur.task?.workflow &&
-        !tool.operationStep &&
+        ...(!tool.operationStep &&
         tool.checkpoint?.stage !== "change" &&
         isInspection(executedCmd, effectiveVerdict, review) &&
         res.code === 0
@@ -447,24 +430,10 @@ export function installExecution(kit: Kit) {
     ctx.requestId = undefined;
     patch(tabId, { phase: "executing", pendingTool: null, streamText: "" });
     kit.checkpoint(tabId, { currentStep: `并行查询 ${calls.length} 项` });
-    await ctx.persistQueue;
-    if (stale()) return;
-    if (ctx.restore && ctx.persistFailed) {
-      fail(tabId, "", new Error("任务记录保存失败，命令未派发。"));
-      return;
-    }
     try {
-      const target = await ipc.sessionExecutionTarget(ctx.sid, ctx.targetId);
-      const scope = await ipc.sessionProjectScope(ctx.sid, ctx.targetId);
-      if (
-        (cur.context?.executionTarget && target !== cur.context.executionTarget) ||
-        (cur.context?.executionScope && scope !== cur.context.executionScope)
-      ) {
-        fail(tabId, "", new Error("执行目标在提议后发生了变化；本批未执行，请重新核实。"));
-        return;
-      }
+      await verifyDispatch(ctx, cur);
     } catch (error) {
-      fail(tabId, "无法核实执行环境：", error);
+      if (!stale()) fail(tabId, "无法核实执行环境：", error);
       return;
     }
     if (stale()) return;
@@ -543,13 +512,13 @@ export function installExecution(kit: Kit) {
         toolTitle: c.title,
       });
     }
-    const okCount = results.filter((r) => r.code === 0).length;
+    const okCount = results.filter((r) => r.code === 0 && !r.interrupted).length;
     const allInterrupted = results.every((r) => r.interrupted || r.code === null);
     if (okCount > 0) ctx.recovering = false;
     kit.checkpoint(tabId, {
       completedCommands: (get().byTab[tabId]?.task?.completedCommands ?? 0) + calls.length,
       recoveryRequired: !!ctx.recovering || allInterrupted,
-      ...(cur.task?.workflow && okCount > 0 ? { inspected: true } : {}),
+      ...(okCount > 0 ? { inspected: true } : {}),
     });
     const st = get().byTab[tabId];
     if (!st) return;
@@ -660,8 +629,7 @@ export function installExecution(kit: Kit) {
       });
       // Respect the backend's current approval policy; rollback is always a separate decision.
       if (step !== "rollback" && !nginxTest && !!op.targetBinding && review.automatic && !warnings.length) {
-        kit.pushEntry(tabId, { kind: "intent", ...tool, level: verdict.level, outcome: "auto" });
-        await kit.execute(tabId, command, true);
+        await kit.execute(tabId, tool, command, "auto");
       }
     } catch (error) {
       if (ctxs.get(tabId) === ctx && ctx.turn === turn) fail(tabId, "检查点未能继续：", error);

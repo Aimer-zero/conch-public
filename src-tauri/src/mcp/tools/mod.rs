@@ -130,7 +130,7 @@ pub fn tool_definitions_for_config(cfg: &McpConfig) -> Vec<Value> {
     let mut defs = vec![
         json!({
             "name": "conch_list_sessions",
-            "description": "列出当前已在 Conch 中打开的桌面终端会话或无窗口按需 SSH 目标（不含任何凭据）。每个会话返回当前连接状态（connected/disconnected/unverified）、是否已验证、最后成功通信时间、最近失败原因，以及连接来源（desktop_terminal 桌面已打开终端 / on_demand_ssh 执行命令时按需建立）。传入 probe=true 可并发探测活性以发现 VPN 断网或半开连接。",
+            "description": "列出当前已在 Conch 中打开的桌面终端会话或无窗口按需 SSH 目标（不含任何凭据）。每个会话返回当前连接状态（connected/disconnected/unverified）、是否已验证、最后成功通信时间、最近失败原因，以及连接来源（desktop_terminal 桌面已打开终端 / on_demand_ssh 执行命令时按需建立）。传入 probe=true 可并发探测 SSH 活性。JumpServer Web 仅列出用户当前授权的只读会话。JumpServer Web lists live, user-approved read-only grants only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -142,7 +142,7 @@ pub fn tool_definitions_for_config(cfg: &McpConfig) -> Vec<Value> {
         }),
         json!({
             "name": "conch_exec_readonly",
-            "description": "在指定已连接会话上执行只读排查命令（经 Conch 后端只读白名单与敏感路径阻断检查，写命令与 .env/密钥读取会被直接拒绝，输出自动脱敏）。",
+            "description": "在指定已连接会话上执行只读排查命令（经 Conch 后端只读白名单与敏感路径阻断检查，写命令与 .env/密钥读取会被直接拒绝，输出自动脱敏）。JumpServer Web 仅接受列表中的完整 jms: 会话 ID 和单行只读命令。JumpServer Web requires the exact listed jms: ID and one read-only command line.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -357,6 +357,9 @@ pub(crate) fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String>
 }
 
 pub(super) fn session_matches_query(s: &McpSessionInfo, trimmed: &str) -> bool {
+    if super::jumpserver::reserved_sid(trimmed) {
+        return s.sid == trimmed && super::jumpserver::live_grant(s);
+    }
     if s.sid.eq_ignore_ascii_case(trimmed) {
         return true;
     }
@@ -384,6 +387,9 @@ pub(crate) fn check_session_scope(
     shared: &ServerShared,
     sid: &str,
 ) -> Result<McpSessionInfo, String> {
+    if super::jumpserver::reserved_sid(sid.trim()) {
+        return Err("JumpServer Web requires conch_exec_readonly / JumpServer Web 仅支持 conch_exec_readonly".into());
+    }
     let cfg = shared.config_snapshot();
     let sessions = shared.backend.list_sessions()?;
     let trimmed = sid.trim();

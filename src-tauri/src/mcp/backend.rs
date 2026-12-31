@@ -351,13 +351,19 @@ impl McpBackend for TauriMcpBackend {
         target_sids: Vec<String>,
     ) -> BoxFuture<'a, Result<Vec<McpSessionInfo>, String>> {
         Box::pin(async move {
+            // 仅在会话列表和只读接口暴露授权，其他工具仍然只认识原有终端。
+            if super::jumpserver::only_web_targets(&target_sids) {
+                return Ok(super::jumpserver::desktop_grants());
+            }
             if probe {
                 self.app
                     .state::<SessionManager>()
                     .probe_mcp_sessions(&target_sids)
                     .await;
             }
-            self.list_sessions()
+            let mut sessions = self.list_sessions()?;
+            sessions.extend(super::jumpserver::desktop_grants());
+            Ok(sessions)
         })
     }
 
@@ -508,6 +514,9 @@ impl McpBackend for TauriMcpBackend {
         }
         let store_state = self.app.state::<Mutex<Store>>();
         let store = store_state.lock().map_err(|e| e.to_string())?;
+        if super::jumpserver::reserved_sid(sid) {
+            return agent_policy::check_host_denial(&store, 0, command);
+        }
         if let Some(host_id) = parse_host_sid(sid) {
             return agent_policy::check_host_denial(&store, host_id, command);
         }
@@ -517,6 +526,17 @@ impl McpBackend for TauriMcpBackend {
             return Err(reason);
         }
         Ok(())
+    }
+
+    fn exec_jumpserver_readonly<'a>(
+        &'a self,
+        sid: &'a str,
+        command: &'a str,
+        timeout_secs: u64,
+    ) -> BoxFuture<'a, Result<ExecResult, String>> {
+        Box::pin(async move {
+            crate::jumpserver::exec_readonly(sid, command, timeout_secs, &CancellationToken::new()).await
+        })
     }
 
     fn check_denial_only(&self, sid: &str, command: &str) -> Result<(), String> {

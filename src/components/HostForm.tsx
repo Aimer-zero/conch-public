@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { ipc } from "../lib/ipc";
+import { requestJumpServerLogin } from "../lib/jumpServer";
 import {
   shellParityIpc,
   type CredentialRecord,
@@ -378,6 +379,20 @@ export function HostForm({ host, onSubmit, onEnvSelect, onColorSelect, onCancel,
               </p>
             )}
           </div>
+          {!host && (
+            <button
+              type="button"
+              disabled={actionsDisabled}
+              onClick={() => {
+                onCancel();
+                requestJumpServerLogin();
+              }}
+              className="ui-btn ui-btn-sm ml-auto shrink-0"
+            >
+              <Shield size={13} aria-hidden="true" />
+              {t("jumpServer.entry")}
+            </button>
+          )}
           <button
             type="button"
             tabIndex={-1}

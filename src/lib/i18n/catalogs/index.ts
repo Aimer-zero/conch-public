@@ -2,6 +2,7 @@ import type { Locale } from "../types";
 import { coreCatalog } from "./core";
 import { appCatalog } from "./app";
 import { bastionCatalog } from "./bastion";
+import { jumpServerCatalog } from "./jumpServer";
 import { batchCatalog } from "./batch";
 import { commonCatalog } from "./common";
 import { hostsCatalog } from "./hosts";
@@ -26,6 +27,7 @@ export const MESSAGES: Record<Locale, Record<string, string>> = {
     ...coreCatalog.zh,
     ...appCatalog.zh,
     ...bastionCatalog.zh,
+    ...jumpServerCatalog.zh,
     ...batchCatalog.zh,
     ...commonCatalog.zh,
     ...hostsCatalog.zh,
@@ -49,6 +51,7 @@ export const MESSAGES: Record<Locale, Record<string, string>> = {
     ...coreCatalog.en,
     ...appCatalog.en,
     ...bastionCatalog.en,
+    ...jumpServerCatalog.en,
     ...batchCatalog.en,
     ...commonCatalog.en,
     ...hostsCatalog.en,

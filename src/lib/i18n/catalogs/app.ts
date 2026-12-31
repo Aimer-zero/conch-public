@@ -8,6 +8,23 @@ export const appCatalog: MessageCatalog = {
       "Kubernetes 范围：context={context}，namespace={namespace}，凭据源={profile}。先核实该 context，不得退回其他集群执行。",
 
     "agent.notExecuted": "未执行",
+    "agent.taskUnverified": "变更尚未验证成功，请核实实际状态后继续。",
+    "agent.taskNoEvidence": "尚未执行检查或变更。请补充信息或继续任务。",
+    "agent.taskCheckFailed": "检查尚未成功，不能确认任务完成。请核实失败原因并重新检查。",
+    "agent.taskMissingChange": "已取得检查结果，但尚无经过验证的变更，不能确认原任务已完成。",
+    "agent.taskNginxIncomplete":
+      "Nginx 流程尚缺可核实的配置测试、独立 reload 或 HTTP 健康验证记录，不能确认完成。请核实后继续。",
+    "agent.taskNoAnswer": "模型在读取命令输出后未返回回复，已暂停。可点击「继续」或输入引导指令。",
+    "agent.taskReasoningOnly": "模型仅输出了思考过程，未返回结论或下一步操作。可输入补充指令或点击「继续」。",
+    "agent.taskReadOnly": "本轮仅限只读诊断。请改用只读检查，修复建议写在结论中。",
+    "agent.taskAdvice": "本轮只需提供建议，请直接回答，不执行命令。",
+    "agent.taskChanged": "执行目标或主机身份已变化，未执行。请重新核实目标。",
+    "agent.taskBusy": "当前任务还未结束，请先停止或完成后再发起诊断。",
+    "agent.taskAmbiguous": "有多个匹配的 SSH 会话，请先选中目标会话。",
+    "agent.taskWrongScope": "查询范围与本轮 Kubernetes 目标不一致，请核对 context 和命名空间。",
+    "agent.taskMcpInvalid": "工具不可用或参数无效，请核实工具与参数后重试。",
+    "agent.taskReviewing": "正在核验命令",
+    "agent.taskProdEdit": "生产环境的修改需要单独审批，请重新提交变更请求。",
     "app.agentSshDisconnected": "原 SSH 会话已断开，无法在该主机上启动 Agent；请先重新连接对应主机。",
     "app.agentKubeOriginMissing":
       "无法确认该 Kubernetes 接入源对应的 SSH 主机，请从原服务器重新导入后再问 AI。",
@@ -168,6 +185,25 @@ export const appCatalog: MessageCatalog = {
       "Kubernetes scope: context={context}, namespace={namespace}, credential source={profile}. Verify this context first; never fall back to another cluster.",
 
     "agent.notExecuted": "Not executed",
+    "agent.taskUnverified": "The change has not been verified. Check the actual state before continuing.",
+    "agent.taskNoEvidence": "No checks or changes have run. Add details or resume the task.",
+    "agent.taskCheckFailed": "The inspection has not succeeded. Check the cause and try again.",
+    "agent.taskMissingChange": "The inspection succeeded, but the requested change is still unverified.",
+    "agent.taskNginxIncomplete":
+      "The Nginx task still needs a config test, separate reload and HTTP health check.",
+    "agent.taskNoAnswer": "The model returned no conclusion. Resume or add guidance.",
+    "agent.taskReasoningOnly": "The model returned reasoning only. Resume or add guidance.",
+    "agent.taskReadOnly":
+      "This task is read-only. Use inspection tools and include repair suggestions in your answer.",
+    "agent.taskAdvice": "This request is for advice only. Answer without running commands.",
+    "agent.taskChanged": "The target or host identity changed. No command ran. Check the target again.",
+    "agent.taskBusy": "Stop or finish the current task before starting a diagnostic.",
+    "agent.taskAmbiguous": "Multiple SSH sessions match. Select the intended session first.",
+    "agent.taskWrongScope":
+      "The query does not match the Kubernetes target. Check the context and namespace.",
+    "agent.taskMcpInvalid": "The tool is unavailable or its arguments are invalid. Check the call and retry.",
+    "agent.taskReviewing": "Reviewing command",
+    "agent.taskProdEdit": "Edits on production require separate approval. Submit a new change request.",
     "app.agentSshDisconnected":
       "The original SSH session is disconnected. Reconnect to that host before starting Agent.",
     "app.agentKubeOriginMissing":

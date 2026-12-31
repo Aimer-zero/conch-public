@@ -20,6 +20,7 @@ pub mod docker_fs;
 pub mod docker_ops;
 pub mod docker_tools;
 pub mod ops_activity;
+mod jumpserver;
 mod kube;
 #[cfg(unix)]
 pub mod kube_process_guard;
@@ -341,6 +342,10 @@ pub fn run() {
             commands::secret_get,
             commands::secret_delete,
             commands::session_open,
+            jumpserver::jumpserver_certificate, jumpserver::jumpserver_login, jumpserver::jumpserver_logout,
+            jumpserver::jumpserver_cancel_login, jumpserver::jumpserver_organizations,
+            jumpserver::jumpserver_assets, jumpserver::jumpserver_accounts,
+            jumpserver::jumpserver_open, jumpserver::jumpserver_grant,
             pty::profiles::session_open_local,
             pty::profiles::local_shell_profiles,
             commands::session_close,

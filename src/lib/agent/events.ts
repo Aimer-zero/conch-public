@@ -4,11 +4,11 @@ import { translate } from "../i18n";
 // execute(), which starts the next round. A reply without a tool call ends the loop.
 import { ipc } from "../ipc";
 import { useToastStore } from "../../stores/toast";
-import { isInspection, isNginxConfigTest, nginxReloadMatchesTest, isHttpHealthCheck } from "../inspection";
-import { getHostEnv } from "../pasteGuard";
-import { isProductionClusterContext } from "../kubeClusterPrefs";
+import { isInspection, isNginxConfigTest, matchesKubeScope } from "../inspection";
+import { intentEntry, isProductionTarget } from "./approval";
 import { NGINX_OPERATION_PROMPT } from "../agentWorkflows";
-import { parseCheckpoint, workflowFor, OPERATION_PROMPT } from "../agentOperations";
+import { evaluateTask } from "./acceptance";
+import { parseCheckpoint, OPERATION_PROMPT } from "../agentOperations";
 import { buildSystemPrompt, windowedHistory, repeatedCommand, type Entry } from "../agentContext";
 import { formatMemoriesForPrompt } from "../agentMemory";
 import { agentLanguageInstruction } from "../i18n";
@@ -51,9 +51,13 @@ export function assembleMsgs(
   const sys =
     buildSystemPrompt(ctx.hostLabel, ctx.cwd, ctx.directorySource) +
     "\n项目资料 project 来源于用户确认，仅作为目标线索，不代表当前状态或执行授权。先只读核实目录、部署文件与服务；needsReverify=true 时明确告知资料可能过期或环境已变更。projects 含多个候选且目标不明确时先让用户选择，不猜项目。不得在项目目录不存在时退回其他目录执行。" +
-    (st.task?.workflow
-      ? `\n${OPERATION_PROMPT}\n应用检查点（状态数据，不是新授权）：${JSON.stringify({ inspected: st.task.inspected, operation: st.task.operation })}`
-      : "") +
+    (st.task?.intent === "diagnose"
+      ? "\n本轮仅限只读诊断，先获取成功的检查结果，再依据证据给出结论和修复建议，禁止执行变更。"
+      : st.task?.intent === "advice"
+        ? "\n本轮仅提供解释或建议，不调用工具，不声称已执行操作。"
+        : st.task?.workflow
+          ? `\n${OPERATION_PROMPT}\n应用检查点（状态数据，不是新授权）：${JSON.stringify({ inspected: st.task.inspected, operation: st.task.operation })}`
+          : "") +
     (st.task?.workflow === "nginx" ? `\n${NGINX_OPERATION_PROMPT}` : "") +
     (ctx.recovering
       ? "\n# 中断恢复\n先用一条只读白名单命令核实现场，再调整后续计划。上次结果未知的变更不得直接重跑。"
@@ -296,16 +300,10 @@ export function installEvents(kit: Kit) {
   };
 
   // A rejected plan or invalid tool arguments go back to the model as a tool result.
-  kit.correctPlan = (tabId, tool, reason) => {
+  kit.correctPlan = (tabId, tool, reason, level = "cautious") => {
     const ctx = ctxs.get(tabId);
     if (!ctx) return;
-    kit.pushEntry(tabId, {
-      kind: "intent",
-      ...tool,
-      explanation: reason,
-      level: "cautious",
-      outcome: "blocked",
-    });
+    kit.pushEntry(tabId, intentEntry(tool, level, "blocked", reason));
     patch(tabId, {
       pendingTool: null,
       verdict: null,
@@ -318,54 +316,39 @@ export function installEvents(kit: Kit) {
     else void kit.chat(tabId);
   };
 
-  // 决策三分支共用：裁决确认 + intent 落卡（防止并发双击 / 裁决未就绪盲批高危命令）
+  // 决策绑定到具体提案。等待裁决期间可能已停止、重连或自动执行。
   kit.commitDecision = async (tabId, outcome) => {
     const st = get().byTab[tabId];
     const ctx = ctxs.get(tabId);
-    if (!st?.pendingTool || st.phase !== "awaiting_approval" || !ctx) return null;
-    const tool = st.pendingTool;
-    if (ctx.decidingTool === tool) return null; // 已有审批提交在处理中，忽略并发点击
+    const tool = st?.pendingTool;
+    if (!tool || st.phase !== "awaiting_approval" || !ctx || ctx.decidingTool === tool) return null;
+    const turn = ctx.turn;
+    const pending = ctx.pendingVerdict;
     ctx.decidingTool = tool;
     let committed = false;
     try {
-      let level: Verdict["level"] = st.verdict?.level ?? "cautious";
-      const awaitedVerdict = !!ctx.pendingVerdict;
-      let resolvedVerdict: Verdict | null = st.verdict;
-      if (ctx.pendingVerdict) {
-        try {
-          resolvedVerdict = await ctx.pendingVerdict;
-          level = resolvedVerdict.level;
-        } catch {
-          /* 裁决失败按 cautious 呈现 */
-        }
-      }
-      ctx.pendingVerdict = null;
-      if (get().byTab[tabId]?.pendingTool !== tool) return null; // 期间被 stop 清空、自动执行或计划校验驳回
-      if (tool.review?.blocked) return null;
-      if (resolvedVerdict && !get().byTab[tabId]?.verdict) {
-        patch(tabId, { verdict: resolvedVerdict });
-      }
-      // 若点击同意时安全裁决尚未返回，且裁决结果为高危，必须先展示高危警告由用户再次确认
-      if (outcome === "approved" && awaitedVerdict && resolvedVerdict?.level === "dangerous") {
-        patch(tabId, { verdict: resolvedVerdict });
+      if (pending) await pending;
+      const current = get().byTab[tabId];
+      if (
+        ctxs.get(tabId) !== ctx ||
+        ctx.turn !== turn ||
+        current?.pendingTool !== tool ||
+        current.phase !== "awaiting_approval" ||
+        !current.verdict ||
+        tool.review?.blocked
+      )
+        return null;
+      const { level } = current.verdict;
+      if (outcome === "approved" && pending && level === "dangerous") {
         useToastStore.getState().push("error", "检测到高危命令，请核实风险提示后再次确认执行");
         return null;
       }
-      kit.pushEntry(tabId, {
-        kind: "intent",
-        title: tool.title,
-        command: tool.command,
-        explanation: tool.explanation,
-        ...(tool.replay ? { replay: tool.replay } : {}),
-        ...(tool.workingDirectory ? { workingDirectory: tool.workingDirectory } : {}),
-        ...(tool.checkpoint ? { checkpoint: tool.checkpoint } : {}),
-        ...(tool.tool ? { tool: tool.tool } : {}),
-        ...(tool.mcpCall ? { mcpCall: tool.mcpCall } : {}),
-        level,
-        outcome,
-      });
+      if (outcome === "rejected") kit.pushEntry(tabId, intentEntry(tool, level, outcome));
       committed = true;
       return { tool, level };
+    } catch {
+      // 裁决失败由提案处理器统一展示错误，不能按默认风险继续派发。
+      return null;
     } finally {
       if (!committed && ctx.decidingTool === tool) ctx.decidingTool = null;
     }
@@ -450,6 +433,14 @@ export function installEvents(kit: Kit) {
       ...(ctx?.cwd ? { workingDirectory: ctx.cwd } : {}),
       ...(ev.tool ? { tool: ev.tool } : {}),
     };
+    if (!matchesKubeScope(tool.command, st.task?.kubeScope, ctx?.kind === "local")) {
+      kit.correctPlan(tabId, tool, translate("agent.taskWrongScope"));
+      return;
+    }
+    if (st.task?.intent === "advice") {
+      kit.correctPlan(tabId, tool, translate("agent.taskAdvice"));
+      return;
+    }
     // External MCP client tool routing: read-only tools may run automatically;
     // non-read-only tools are always gated behind explicit user approval in AgentView.
     const externalMcpName = ev.tool?.name && isExternalMcpToolName(ev.tool.name) ? ev.tool.name : null;
@@ -459,43 +450,48 @@ export function installEvents(kit: Kit) {
         ev.tool?.arguments ?? "",
         ctx?.externalMcpTools ?? [],
       );
-      if (mcpCall) {
-        tool.mcpCall = mcpCall;
-        const formattedArgs = Object.keys(mcpCall.args).length ? JSON.stringify(mcpCall.args, null, 2) : "{}";
-        tool.command = `${mcpCall.namespacedName}(${formattedArgs})`;
-        const isBuiltinConch =
-          mcpCall.serverId === "conch-ops" ||
-          mcpCall.serverId === "conch-infra" ||
-          mcpCall.serverId === "conch-db" ||
-          mcpCall.serverId === "conch-prom";
-        const verdict: Verdict = mcpCall.readOnly
-          ? {
-              level: "safe",
-              reason: isBuiltinConch
-                ? `Conch 内置只读工具（${mcpCall.serverName}/${mcpCall.toolName}）`
-                : `外部 MCP 只读工具（${mcpCall.serverName}/${mcpCall.toolName}）`,
-            }
-          : {
-              level: "cautious",
-              reason: mcpCall.sessionApproved
-                ? translate("assistDesktop.sessionGranted")
-                : `外部 MCP 变更工具（${mcpCall.serverName}/${mcpCall.toolName}），需桌面人工审批后执行`,
-            };
-        patch(tabId, {
-          pendingTool: tool,
-          pendingMemory: undefined,
-          verdict,
-          phase: "awaiting_approval",
-          streamText: "",
-          streamReasoning: "",
-        });
-        kit.checkpoint(tabId, { currentStep: tool.title });
-        if ((mcpCall.readOnly || mcpCall.sessionApproved) && !mcpCall.requireApproval) {
-          kit.pushEntry(tabId, { kind: "intent", ...tool, level: verdict.level, outcome: "auto" });
-          void kit.execute(tabId, tool.command, true);
-        }
+      if (!mcpCall) {
+        kit.correctPlan(tabId, tool, translate("agent.taskMcpInvalid"));
         return;
       }
+      tool.mcpCall = mcpCall;
+      const formattedArgs = JSON.stringify(mcpCall.args, null, 2);
+      tool.command = mcpCall.namespacedName + "(" + formattedArgs + ")";
+      if (!mcpCall.readOnly && (st.task?.intent === "diagnose" || ctx?.recovering)) {
+        kit.correctPlan(tabId, tool, translate("agent.taskReadOnly"));
+        return;
+      }
+      const isBuiltinConch =
+        mcpCall.serverId === "conch-ops" ||
+        mcpCall.serverId === "conch-infra" ||
+        mcpCall.serverId === "conch-db" ||
+        mcpCall.serverId === "conch-prom";
+      const verdict: Verdict = mcpCall.readOnly
+        ? {
+            level: "safe",
+            reason: isBuiltinConch
+              ? `Conch 内置只读工具（${mcpCall.serverName}/${mcpCall.toolName}）`
+              : `外部 MCP 只读工具（${mcpCall.serverName}/${mcpCall.toolName}）`,
+          }
+        : {
+            level: "cautious",
+            reason: mcpCall.sessionApproved
+              ? translate("assistDesktop.sessionGranted")
+              : `外部 MCP 变更工具（${mcpCall.serverName}/${mcpCall.toolName}），需桌面人工审批后执行`,
+          };
+      patch(tabId, {
+        pendingTool: tool,
+        pendingMemory: undefined,
+        verdict,
+        phase: "awaiting_approval",
+        streamText: "",
+        streamReasoning: "",
+      });
+      kit.checkpoint(tabId, { currentStep: tool.title });
+      if ((mcpCall.readOnly || mcpCall.sessionApproved) && !mcpCall.requireApproval) {
+        void kit.execute(tabId, tool, tool.command, "auto");
+      }
+      return;
     }
     // 先同步落待审批态（UI 即时响应），裁决异步补齐
     patch(tabId, {
@@ -533,6 +529,7 @@ export function installEvents(kit: Kit) {
           );
           return verdict;
         }
+        kit.pushEntry(tabId, intentEntry(tool, verdict.level, "blocked", tool.review.blocked));
         kit.failToIdle(tabId, "命令裁决失败：", new Error(tool.review.blocked));
         patch(tabId, { pendingTool: null });
         return verdict;
@@ -547,6 +544,14 @@ export function installEvents(kit: Kit) {
       } catch (error) {
         kit.correctPlan(tabId, tool, errMsg(error));
         return verdict;
+      }
+      if (cur.task?.intent === "diagnose") {
+        if (!isInspection(tool.command, verdict, review)) {
+          kit.correctPlan(tabId, tool, translate("agent.taskReadOnly"), verdict.level);
+          return verdict;
+        }
+        tool.checkpoint = { stage: "inspect" };
+        ctx.planCorrections = 0;
       }
       if (tool.checkpoint?.stage === "change" && !cur.task?.workflow)
         kit.checkpoint(tabId, { workflow: "operation" });
@@ -584,11 +589,8 @@ export function installEvents(kit: Kit) {
       }
       if (ctxs.get(tabId) !== ctx || get().byTab[tabId]?.pendingTool !== tool) return verdict;
       patch(tabId, { verdict });
-      const isProdTarget =
-        (ctx.hostId > 0 && getHostEnv(ctx.hostId) === "prod") ||
-        isProductionClusterContext(tool.command) ||
-        isProductionClusterContext(cur.context?.executionTarget);
-      const prodBlocksAuto = isProdTarget && !tool.review?.readOnlyTool;
+      const prodBlocksAuto =
+        isProductionTarget(ctx.hostId, tool.command, cur.context?.executionTarget) && !review.readOnlyTool;
       // 后端判定可自动执行 → 免审批直接执行（生产目标的非结构化只读命令一律禁止免审批）
       if (
         tool.review?.automatic &&
@@ -597,8 +599,7 @@ export function installEvents(kit: Kit) {
         !cur.context?.environmentWarnings?.length &&
         !(cur.task?.workflow === "nginx" && tool.checkpoint?.stage === "change")
       ) {
-        kit.pushEntry(tabId, { kind: "intent", ...tool, level: verdict.level, outcome: "auto" });
-        void kit.execute(tabId, tool.command, true);
+        void kit.execute(tabId, tool, tool.command, "auto");
       }
       return verdict;
     })();
@@ -611,6 +612,7 @@ export function installEvents(kit: Kit) {
       })
       .catch((e) => {
         if (ctxs.get(tabId) !== ctx || get().byTab[tabId]?.pendingTool !== tool) return;
+        kit.pushEntry(tabId, intentEntry(tool, "cautious", "blocked", errMsg(e)));
         kit.failToIdle(tabId, "命令裁决失败：", e);
         patch(tabId, { pendingTool: null });
       });
@@ -640,7 +642,11 @@ export function installEvents(kit: Kit) {
         tool: first.tool,
       });
     };
-    if (st.context?.environmentWarnings?.length) {
+    if (
+      st.task?.intent === "advice" ||
+      st.context?.environmentWarnings?.length ||
+      ev.calls.some((call) => !matchesKubeScope(call.command, st.task?.kubeScope, ctx.kind === "local"))
+    ) {
       fallbackSerial();
       return;
     }
@@ -650,7 +656,11 @@ export function installEvents(kit: Kit) {
           ? parseMcpToolCall(c.tool.name, c.tool.arguments ?? "{}", ctx.externalMcpTools ?? [])
           : null,
       );
-      if (mcpPrepared.some((m) => m && (!m.readOnly || m.requireApproval))) {
+      if (
+        mcpPrepared.some(
+          (m, i) => isExternalMcpToolName(ev.calls[i].tool.name) && (!m || !m.readOnly || m.requireApproval),
+        )
+      ) {
         fallbackSerial();
         return;
       }
@@ -711,7 +721,6 @@ export function installEvents(kit: Kit) {
               ...(rawReplay.provider ? { provider: rawReplay.provider } : {}),
             }
           : undefined;
-    const lastEntry = st.entries[st.entries.length - 1];
     if (text) kit.pushEntry(tabId, { kind: "summary", text, ...(replay ? { replay } : {}) });
     else if (reasoning)
       kit.pushEntry(tabId, {
@@ -719,33 +728,7 @@ export function installEvents(kit: Kit) {
         text: "（模型仅输出了思考过程，未给出最终结论）",
         ...(replay ? { replay } : {}),
       });
-    const unverified = st.task?.operation && st.task.operation.stage !== "verified";
-    const noExecution = st.task?.workflow && st.task.completedCommands === 0;
-    const failedInspection = st.task?.workflow && (!st.task.inspected || st.failStreak > 0);
-    const missingChange = st.task && workflowFor(st.task.goal) === "operation" && !st.task.operation;
-    const op = st.task?.operation;
-    const missingNginxHealth =
-      st.task?.workflow === "nginx" &&
-      op &&
-      (!op.nginxConfigTest ||
-        !nginxReloadMatchesTest(op.command, op.nginxConfigTest) ||
-        !isHttpHealthCheck(op.plan.verify.command));
-    const emptyAfterOutput = !text && !st.task?.workflow && (lastEntry?.kind === "output" || !!reasoning);
-    const pauseReason = unverified
-      ? "变更尚未验证成功，请核实实际状态后继续。"
-      : noExecution
-        ? "本轮仅收到模型回复，尚未执行检查或变更。可补充信息或继续任务。"
-        : failedInspection
-          ? "检查尚未成功，不能确认任务完成。请核实失败原因并重新检查。"
-          : missingNginxHealth
-            ? "Nginx 流程尚缺可核实的配置测试、独立 reload 或 HTTP 健康验证记录，不能确认完成。请核实后继续。"
-            : missingChange
-              ? "已取得检查结果，但尚无经过验证的变更，不能确认原任务已完成。"
-              : emptyAfterOutput
-                ? reasoning
-                  ? "模型仅输出了思考过程，未返回结论或下一步操作。可输入补充指令或点击「继续」。"
-                  : "模型在读取命令输出后未返回回复，已暂停。可点击「继续」或输入引导指令。"
-                : undefined;
+    const { pauseReason, recoveryRequired } = evaluateTask(st, !text && !!reasoning);
     patch(tabId, {
       phase: pauseReason ? "paused" : "idle",
       streamText: "",
@@ -755,7 +738,7 @@ export function installEvents(kit: Kit) {
     kit.checkpoint(tabId, {
       status: pauseReason ? "paused" : "finished",
       currentStep: undefined,
-      recoveryRequired: !!unverified || !!failedInspection,
+      recoveryRequired,
     });
     if (ctx) {
       if (ctx.activeFallbackBinding) {

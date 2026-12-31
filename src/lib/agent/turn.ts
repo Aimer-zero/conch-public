@@ -11,7 +11,8 @@ import {
   terminalSelection,
   environmentWarnings,
 } from "../terminalContext";
-import { workflowFor } from "../agentOperations";
+import { translate } from "../i18n";
+import { planTask } from "../agentOperations";
 import { userMessage, type AgentTask, type Entry, type UserContext } from "../agentContext";
 import { assembleMsgs } from "./events";
 import { parseRoutingConfig } from "./budget";
@@ -37,12 +38,27 @@ export async function startTurn(
   }
   if (!ctxs.has(tabId)) await get().attach(tabId, tab); // 防御：未挂载先挂
   const st = get().byTab[tabId];
+  const ctx = ctxs.get(tabId);
+  if (
+    !ctx ||
+    ctx.sid !== tab.sessionId ||
+    ctx.kind !== tab.kind ||
+    ctx.hostId !== (tab.hostId ?? 0) ||
+    (suppliedContext?.intent && ctx.targetId !== "host")
+  ) {
+    useToastStore.getState().push("error", translate("agent.taskChanged"));
+    return false;
+  }
   if (!st || st.recipientPrompt || st.projectPrompt) return;
   if (st.phase === "awaiting_approval") {
     useToastStore.getState().push("error", "请先处理待审批的命令");
     return;
   }
   if (st.phase === "thinking" || st.phase === "executing") {
+    if (suppliedContext?.intent || suppliedContext?.workflow) {
+      useToastStore.getState().push("error", translate("agent.taskBusy"));
+      return false;
+    }
     // Like a chat with a working colleague: the message is delivered at the next step.
     patch(tabId, { queued: [...(st.queued ?? []), trimmed] });
     return;
@@ -59,8 +75,17 @@ export async function startTurn(
   patch(tabId, { cmdCount: 0 });
   // 组装须用 push 前的 entries 快照，否则当轮 user 消息会重复出现两次
   const before = get().byTab[tabId];
-  const ctx = ctxs.get(tabId);
-  if (!before || !ctx) return;
+  if (!before) return;
+  const previous = before.task;
+  const continuing =
+    previous &&
+    (ctx.recovering ||
+      (previous.operation && !["verified", "rolled-back"].includes(previous.operation.stage)));
+  if (continuing && suppliedContext?.intent) {
+    useToastStore.getState().push("error", translate("agent.taskBusy"));
+    return false;
+  }
+  const kubeScope = continuing ? previous.kubeScope : suppliedContext?.kubeScope;
   ctx.tab = tab;
   ctx.planCorrections = 0;
   const override = suppliedContext?.directory && explicitDirectory(suppliedContext.directory.path);
@@ -72,6 +97,7 @@ export async function startTurn(
   ctx.cwd = directory && (tab.kind === "local" || directory.shell === "posix") ? directory.path : null;
   ctx.directorySource = directory?.source;
   const context: UserContext = {
+    ...(kubeScope ? { kubeScope } : {}),
     ...(ctx.cwd && directory ? { directory: { ...directory } } : {}),
     ...(suppliedContext?.selection ? { selection: terminalSelection(suppliedContext.selection) } : {}),
     ...(ctx.targetId === "host" && readShellState(ctx.sid) ? { shell: readShellState(ctx.sid) } : {}),
@@ -85,6 +111,7 @@ export async function startTurn(
     if (ctx.targetId !== "host") {
       const verified = await ipc.agentTargetSelect(ctx.sid, ctx.targetId);
       if (stale()) return;
+      if (verified.id !== ctx.targetId) throw new Error(translate("agent.taskChanged"));
       patch(tabId, { target: verified });
     }
     const [mode, provider, restore, routingRaw, localPath, target, foreground, memories, externalMcpTools] =
@@ -103,6 +130,7 @@ export async function startTurn(
         loadMemories().catch(() => []),
         loadExternalMcpTools().catch(() => []),
       ]);
+    if (stale()) return;
     const routing = parseRoutingConfig(routingRaw);
     ctx.maxStepsPerTurn = routing.maxStepsPerTurn;
     ctx.autoCompactThresholdPct = routing.autoCompactThresholdPct;
@@ -117,7 +145,6 @@ export async function startTurn(
       autoCompactThresholdPct: routing.autoCompactThresholdPct,
       maxCostUsd: routing.maxCostUsd,
     });
-    if (stale()) return;
     if (before.entries.length && (provider ?? null) !== ctx.provider) {
       ctx.pendingProvider = { tab, text: trimmed, context: suppliedContext, provider: provider ?? null };
       patch(tabId, {
@@ -133,38 +160,47 @@ export async function startTurn(
       kit.persistEntry(tabId, { kind: "recipient", provider: ctx.provider, entryStart: ctx.historyStart });
     }
     patch(tabId, { recipient: recipientLabel(ctx.provider) });
-    if (target) {
-      context.executionTarget = target;
-      const scope = await ipc.sessionProjectScope(ctx.sid, ctx.targetId);
-      context.executionScope = scope;
-      const projects = scope ? await loadProjects(scope) : [];
-      if (stale()) return;
-      const candidates = projectCandidates(projects, trimmed, ctx.cwd ?? undefined);
-      const project = suppliedContext?.projectId
-        ? projects.find((p) => p.id === suppliedContext.projectId)
-        : selectProject(projects, trimmed, ctx.cwd ?? undefined);
-      if (suppliedContext?.projectId && !project) throw new Error("所选项目资料已变化，请重新选择项目。");
-      if (!project && candidates.length > 1) {
-        ctx.pendingProject = { tab, text: trimmed, context: suppliedContext };
-        patch(tabId, {
-          phase: "paused",
-          projectPrompt: {
-            text: trimmed,
-            candidates: candidates.map(({ id, name, directory, service }) => ({
-              id,
-              name,
-              directory,
-              service,
-            })),
-          },
-        });
-        return;
-      }
-      if (project) {
-        context.project = projectContext(project, context.shell);
-      } else if (projects.length)
-        context.projects = projects.map((p) => ({ name: p.name, directory: p.directory }));
+    if (!target) throw new Error(translate("agent.taskChanged"));
+    context.executionTarget = target;
+    const scope = await ipc.sessionProjectScope(ctx.sid, ctx.targetId);
+    if (stale()) return;
+    const expected = continuing ? previous.binding : undefined;
+    if (
+      !scope ||
+      (expected &&
+        (expected.targetId !== ctx.targetId ||
+          expected.executionTarget !== target ||
+          expected.executionScope !== scope))
+    )
+      throw new Error(translate("agent.taskChanged"));
+    context.executionScope = scope;
+    const projects = await loadProjects(scope);
+    if (stale()) return;
+    const candidates = projectCandidates(projects, trimmed, ctx.cwd ?? undefined);
+    const project = suppliedContext?.projectId
+      ? projects.find((p) => p.id === suppliedContext.projectId)
+      : selectProject(projects, trimmed, ctx.cwd ?? undefined);
+    if (suppliedContext?.projectId && !project) throw new Error("所选项目资料已变化，请重新选择项目。");
+    if (!project && candidates.length > 1) {
+      ctx.pendingProject = { tab, text: trimmed, context: suppliedContext };
+      patch(tabId, {
+        phase: "paused",
+        projectPrompt: {
+          text: trimmed,
+          candidates: candidates.map(({ id, name, directory, service }) => ({
+            id,
+            name,
+            directory,
+            service,
+          })),
+        },
+      });
+      return;
     }
+    if (project) {
+      context.project = projectContext(project, context.shell);
+    } else if (projects.length)
+      context.projects = projects.map((p) => ({ name: p.name, directory: p.directory }));
     if (foreground) context.foregroundProcess = foreground;
     const warnings = environmentWarnings(context.shell, foreground);
     if (warnings.length) context.environmentWarnings = warnings;
@@ -207,26 +243,30 @@ export async function startTurn(
     }
     patch(tabId, { mode: ctx.mode, model: ctx.model });
   } catch (e) {
-    if (ctx.turn === turn) kit.failToIdle(tabId, "读取 Agent 配置失败：", e);
+    if (!stale()) kit.failToIdle(tabId, "读取 Agent 配置失败：", e);
     return false;
   }
   // Persist task progress independently of rendered messages, preserving old conversations.
   const now = new Date().toISOString();
-  const task: AgentTask =
-    (ctx.recovering ||
-      (before.task?.operation && !["verified", "rolled-back"].includes(before.task.operation.stage))) &&
-    before.task
-      ? { ...before.task, status: "running", updatedAt: now }
-      : {
-          id: crypto.randomUUID(),
-          goal: trimmed,
-          status: "running",
-          startedAt: now,
-          updatedAt: now,
-          completedCommands: 0,
-          entryStart: before.entries.length,
-          workflow: workflowFor(trimmed, suppliedContext?.workflow),
-        };
+  const binding = {
+    targetId: ctx.targetId,
+    executionTarget: context.executionTarget,
+    executionScope: context.executionScope,
+  };
+  const task: AgentTask = continuing
+    ? { ...previous, binding, status: "running", updatedAt: now }
+    : {
+        binding,
+        ...(kubeScope ? { kubeScope } : {}),
+        id: crypto.randomUUID(),
+        goal: trimmed,
+        status: "running",
+        startedAt: now,
+        updatedAt: now,
+        completedCommands: 0,
+        entryStart: before.entries.length,
+        ...planTask(trimmed, suppliedContext?.workflow, suppliedContext?.intent),
+      };
   if (ctx.recovering || context.project?.needsReverify) task.inspected = false;
   patch(tabId, { task, phase: "thinking", streamText: "", streamReasoning: "", pendingTool: null });
   kit.persistEntry(tabId, { kind: "task", task });

@@ -147,7 +147,10 @@ export const TerminalView = memo(function TerminalView({
     fontSize: initialPrefsSnapshot.fontSize,
   }));
 
-  const zmodem = useZmodem(sessionId, status === "open" && agentTab?.kind === "ssh");
+  const zmodem = useZmodem(
+    sessionId,
+    status === "open" && agentTab?.kind === "ssh" && agentTab.protocol !== "jumpserver",
+  );
   const transferring = zmodem.active.current;
   const showAgent = agentMode && !!agentTab;
   const [agentOpened, setAgentOpened] = useState(showAgent);
@@ -195,7 +198,12 @@ export const TerminalView = memo(function TerminalView({
   });
 
   const dragDrop = useTerminalDragDrop({
-    enabled: workspaceVisible && !agentMode && status === "open" && agentTab?.kind === "ssh",
+    enabled:
+      workspaceVisible &&
+      !agentMode &&
+      status === "open" &&
+      agentTab?.kind === "ssh" &&
+      agentTab.protocol !== "jumpserver",
     sessionId,
     fallbackDir: agentTab?.sftpPath,
     containerRef: outerRef,

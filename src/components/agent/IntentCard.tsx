@@ -41,6 +41,7 @@ interface Props {
   outcome?: IntentOutcome;
   /** 待审批卡片：phase === awaiting_approval 且 pendingTool 存在 */
   pending?: boolean;
+  reviewing?: boolean;
   /** 生产环境写操作需二次确认 */
   requireDoubleConfirm?: boolean;
   modifying?: boolean;
@@ -78,7 +79,7 @@ export function IntentCard(p: Props) {
         )}
         {p.pending && (
           <span className="ml-auto shrink-0 rounded-full bg-warn/15 px-2 py-0.5 text-[10px] font-medium text-warn">
-            等待确认
+            {p.reviewing ? t("agent.taskReviewing") : "等待确认"}
           </span>
         )}
         {dangerous && (
@@ -167,6 +168,7 @@ export function IntentCard(p: Props) {
       )}
 
       {p.pending &&
+        !p.reviewing &&
         (p.modifying ? (
           <div className="mt-3 flex items-center gap-2">
             <input

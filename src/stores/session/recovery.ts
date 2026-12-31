@@ -82,7 +82,7 @@ export function createConnectionRecovery(store: StoreApi<SessionState>) {
       exitEpochs.set(sid, (exitEpochs.get(sid) ?? 0) + 1);
       void pauseAgent(tab);
       const resumeDirectory = tab.resumeDirectory ?? readLastTerminalDirectory(sid);
-      if (tab.kind === "ssh" && payload.reason === "disconnected") {
+      if (tab.kind === "ssh" && tab.protocol !== "jumpserver" && payload.reason === "disconnected") {
         set({
           tabs: get().tabs.map((t: Tab) =>
             t.sessionId === sid
