@@ -123,6 +123,10 @@ The frontend build goes into `dist/`. To build the remote assistance tools separ
 
 </details>
 
+## Community links
+
+[LINUX DO](https://linux.do/)
+
 ## License
 
 Conch is available under the [Mozilla Public License 2.0](LICENSE). Third-party components retain their own licenses.
