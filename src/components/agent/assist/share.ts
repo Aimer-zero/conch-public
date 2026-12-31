@@ -19,11 +19,14 @@ interface Access {
 export interface Preview extends Access {
   id: number;
   excludedSsh: number;
+  proposalsEnabled: boolean;
   insecure: boolean;
 }
 interface ShareStatus extends Access {
   phase: "idle" | "connecting" | "connected" | "ended";
   checks: number;
+  allowCommands: boolean;
+  allowProposals: boolean;
   error?: string;
 }
 export interface AccessCheck {
@@ -61,8 +64,8 @@ const refreshAll = () => window.dispatchEvent(new Event(changed));
 export const share = {
   preview: (invitation: string) => invoke<Preview>("assist_share_preview", { invitation }),
   check: (id: number, aliases: string[]) => invoke<AccessCheck[]>("assist_share_check", { id, aliases }),
-  async start(id: number, aliases: string[], minutes: number) {
-    await invoke("assist_share_start", { id, aliases, minutes });
+  async start(id: number, aliases: string[], minutes: number, allowCommands = false, allowProposals = false) {
+    await invoke("assist_share_start", { id, aliases, minutes, allowCommands, allowProposals });
     refreshAll();
   },
 };

@@ -419,7 +419,9 @@ pub(crate) fn is_sensitive_path(path: &str) -> bool {
 
 /// Unified sensitive shell command check.
 pub(crate) fn is_sensitive_command(command: &str) -> bool {
-    if super::is_metadata_probe(command) { return false; }
+    if super::is_metadata_probe(command) || super::is_network_counter_read(command) {
+        return false;
+    }
     if is_kube_secret_dump(command) {
         return true;
     }

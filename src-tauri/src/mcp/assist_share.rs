@@ -1,6 +1,13 @@
-//! Customer side of Remote Assist. Each grant is local, short-lived and read-only.
+//! Customer-side, short-lived resource grants. SSH diagnostics and change requests
+//! require separate opt-ins in the desktop UI; invites cannot grant either.
+mod approval;
 mod checks;
+mod command;
+mod exec;
 mod sampling;
+
+pub(crate) use approval::validate_proposal;
+pub(crate) use exec::{exec_specs, validate_exec};
 
 use super::{now_epoch_ms, McpBackend, TauriMcpBackend};
 use crate::store::{DbConnectionRecord, Store};
@@ -53,6 +60,8 @@ pub(crate) struct ShareStatus {
     expires_at_ms: u64,
     resources: Vec<Resource>,
     checks: u64,
+    allow_commands: bool,
+    allow_proposals: bool,
     error: Option<String>,
 }
 
@@ -91,6 +100,7 @@ pub(crate) struct Preview {
     resources: Vec<Resource>,
     excluded_ssh: usize,
     insecure: bool,
+    proposals_enabled: bool,
 }
 
 fn usable_ssh(s: &super::McpSessionInfo) -> bool {
@@ -197,7 +207,14 @@ pub(crate) async fn assist_share_preview(
     }
     local.revision += 1;
     let id = local.revision;
+    let proposals_enabled = app
+        .state::<super::McpServerState>()
+        .config
+        .lock()
+        .map_err(|_| CHANGED)?
+        .allow_proposals;
     let preview = Preview {
+        proposals_enabled,
         id,
         relay: invite.relay.clone(),
         insecure: invite.relay.trim().to_ascii_lowercase().starts_with("ws:"),
@@ -260,6 +277,23 @@ pub(crate) async fn assist_share_check(
     })).collect()))
 }
 
+// 自检通过只表示预设可用。额外的命令权限还要求已保存主机并满足当前 MCP 环境范围。
+fn validate_command_scope(app: &AppHandle, resources: &[Resource]) -> Result<(), String> {
+    let mut ssh = resources.iter().filter(|r| r.engine == "ssh").peekable();
+    if ssh.peek().is_none() {
+        return Err(CHANGED.into());
+    }
+    for target in ssh {
+        if approval::verify_shared_ssh(app, target).is_err() {
+            return Err(format!(
+                "{} 仅支持预设检查，请核对已保存的 SSH 连接和 MCP 环境权限。 / Only preset checks are available for {}. Check the saved SSH host and MCP environment scope.",
+                target.alias, target.alias
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn assist_share_start(
     app: AppHandle,
@@ -267,6 +301,8 @@ pub(crate) async fn assist_share_start(
     id: u64,
     aliases: Vec<String>,
     minutes: u64,
+    allow_commands: Option<bool>,
+    allow_proposals: Option<bool>,
 ) -> Result<ShareStatus, String> {
     if !matches!(minutes, 15 | 30 | 60 | 120) {
         return Err("无效授权时长 / Invalid duration".into());
@@ -282,10 +318,27 @@ pub(crate) async fn assist_share_start(
         .ok_or(CHANGED)?;
     let resources = select(&offer.resources, &aliases)?;
     offer.invitation.validate(now_epoch_ms())?;
+    let allow_commands = allow_commands.unwrap_or(false);
+    let allow_proposals = allow_proposals.unwrap_or(false);
+    if allow_commands || allow_proposals {
+        validate_command_scope(&app, &resources)?;
+    }
+    if allow_proposals
+        && !app
+            .state::<super::McpServerState>()
+            .config
+            .lock()
+            .map_err(|_| CHANGED)?
+            .allow_proposals
+    {
+        return Err("Enable MCP change proposals first / 请先在 MCP 设置中开启变更提案".into());
+    }
     let mut invite = local.pending.take().ok_or(CHANGED)?.invitation;
     invite.expires_at_ms = invite.expires_at_ms.min(now_epoch_ms() + minutes * 60000);
     let status = ShareStatus {
         phase: "connecting",
+        allow_commands,
+        allow_proposals,
         relay: invite.relay.clone(),
         fingerprint: format_key_fingerprint(&parse_trust_key(&invite.trust_key)?),
         expires_at_ms: invite.expires_at_ms,
@@ -294,7 +347,17 @@ pub(crate) async fn assist_share_start(
     };
     let revoke = CancellationToken::new();
     let checks = Arc::new(AtomicU64::new(0));
-    let tools = checks::Diagnostics::new(app, resources, revoke.clone(), checks.clone());
+    let approvals = allow_proposals
+        .then(|| approval::Approvals::new(app.clone(), revoke.clone(), invite.expires_at_ms));
+    let tools = checks::Diagnostics::with_grant(
+        app,
+        resources,
+        revoke.clone(),
+        checks.clone(),
+        allow_commands,
+        approvals,
+        invite.expires_at_ms,
+    );
     let shared = state.inner().clone();
     let task = tauri::async_runtime::spawn(async move {
         let result = serve(&shared, id, invite, tools).await;

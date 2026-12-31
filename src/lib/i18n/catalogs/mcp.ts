@@ -43,8 +43,7 @@ export const mcpCatalog: MessageCatalog = {
     "mcp.configuredEnvKeys": "已配置透传键名：{value}",
     "mcp.connectExternalMcpClient": "接入外部 MCP Client",
     "mcp.controlledProposalsEnabledApprovalRe": "受控变更已启用 · 需人工审批",
-    "mcp.controlledProposalsTip":
-      "暴露 conch_propose_exec 与 conch_propose_kube_rollout；所有变更需桌面人工确认并受禁止规则约束。",
+    "mcp.controlledProposalsTip": "允许本机和远程协助提交变更提案。远程提案还需客户授权，所有提案逐条审批。",
     "mcp.copiedClientConfigWithToken": "已复制含令牌的客户端配置",
     "mcp.copiedClientConfig": "已复制客户端配置",
     "mcp.copiedMcpBearerToken": "已复制 MCP Bearer Token",
@@ -214,7 +213,7 @@ export const mcpCatalog: MessageCatalog = {
     "mcp.connectExternalMcpClient": "Connect External MCP Client",
     "mcp.controlledProposalsEnabledApprovalRe": "Controlled Proposals Enabled · Approval Required",
     "mcp.controlledProposalsTip":
-      "Exposes conch_propose_exec and conch_propose_kube_rollout; every change requires desktop approval and respects deny rules.",
+      "Allow local and Remote Assist change requests. Remote requests require a customer grant. Each proposal needs approval.",
     "mcp.copiedClientConfigWithToken": "Copied client config with token",
     "mcp.copiedClientConfig": "Copied client config",
     "mcp.copiedMcpBearerToken": "Copied MCP Bearer Token",

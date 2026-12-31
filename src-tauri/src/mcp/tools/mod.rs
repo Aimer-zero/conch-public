@@ -668,7 +668,12 @@ pub(crate) async fn call_tool(shared: &std::sync::Arc<ServerShared>, name: &str,
             shared.push_log(name, &target, true, elapsed, &audit_cmd);
             // Inner tool payloads are already bounded (32 KiB / 64 KiB SFTP); only redact here so JSON is never sliced mid-object.
             ToolOutcome {
-                text: if super::assist::wants_window(name, args) { text } else { redact_sensitive(&text) },
+                text: if super::assist::wants_window(name, args) || super::assist::is_exec_tool(name) {
+                    // 协助命令的 JSON 已在分发时逐字段脱敏，不能再按普通文本替换。
+                    text
+                } else {
+                    redact_sensitive(&text)
+                },
                 is_error: false,
             }
         }
@@ -709,7 +714,7 @@ async fn dispatch(
         n if super::ui_bridge::is_ui_bridge_tool(n) => {
             super::ui_bridge::dispatch(shared, n, args).await
         }
-        super::assist::LIST | super::assist::INSPECT | super::assist::CONTROL => {
+        n if super::assist::is_assist_tool(n) => {
             let target = args
                 .get("target")
                 .and_then(Value::as_str)

@@ -231,6 +231,13 @@ impl TauriMcpBackend {
 impl McpBackend for TauriMcpBackend {
     fn remote_assist(&self, request: Option<super::assist::Inspection>) -> BoxFuture<'_, Result<String, String>> {
         Box::pin(async move {
+            // 桥接请求还须满足桌面端当前策略，避免共享期间撤销环境或提案权限后仍可调用。
+            let name = request.as_ref().map_or(super::assist::LIST, |r| r.action.mcp_tool());
+            let server = self.app.state::<super::McpServerState>();
+            {
+                let cfg = server.config.lock().map_err(|e| e.to_string())?;
+                super::assist::check_policy(&cfg, name)?;
+            }
             let manager = self.app.state::<crate::mcp_client::RemoteAssistManager>();
             match request {
                 Some(check) => manager.external_inspect(self.app.state::<Mutex<Store>>().inner(), check).await,

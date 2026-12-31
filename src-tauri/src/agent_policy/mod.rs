@@ -1499,6 +1499,32 @@ fn readonly_argv(argv: &[String], is_pipe_filter: bool) -> bool {
     }
 }
 
+// 只对完整的单条命令放行汇总计数器，不能把 /proc 路径规则扩展到任意文件或管道。
+pub(crate) fn is_network_counter_read(command: &str) -> bool {
+    matches!(
+        command,
+        "cat /proc/net/snmp" | "cat /proc/net/netstat" | "cat /proc/net/dev"
+    )
+}
+
+pub(crate) fn is_safe_interface_name(name: &str) -> bool {
+    // Linux 接口名最多 15 字节。也用于 sysfs 路径，禁止选项、路径跳转和 shell 展开。
+    name.len() <= 15
+        && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+pub(crate) fn is_ethtool_read(command: &str) -> bool {
+    // 大小写决定读写语义，-G 和 -s 都会修改网卡配置。
+    command
+        .strip_prefix("ethtool -g ")
+        .or_else(|| command.strip_prefix("ethtool -S "))
+        .is_some_and(is_safe_interface_name)
+}
+
 // Metadata probes never read file contents. Keep flags bounded and reject shell syntax.
 fn is_metadata_probe(command: &str) -> bool {
     let normalized = command.replace("~/", "/");
@@ -1532,7 +1558,7 @@ fn is_readonly_pipeline(statement: &str) -> bool {
 }
 
 pub fn is_session_readonly_inspect(command: &str) -> bool {
-    if is_metadata_probe(command) {
+    if is_metadata_probe(command) || is_ethtool_read(command) {
         return true;
     }
     let Some(statements) = split_safe_readonly_chains(command) else {

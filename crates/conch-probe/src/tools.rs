@@ -324,8 +324,13 @@ impl ToolExecutor {
     pub(crate) fn with_shared_diagnostics(mut self, shared: Option<Arc<dyn crate::SharedDiagnostics>>) -> Result<Self, String> {
         if let Some(provider) = shared {
             let specs = provider.tools();
-            if specs.is_empty() || specs.iter().any(|s| !s.read_only) {
-                return Err("Expected a read-only resource grant".into());
+            // 仅允许专用的本机审批入口声明为非只读，禁止把提案伪装成查询。
+            let invalid_permission = specs.iter().any(|spec| {
+                let expected_read_only = spec.name != crate::SHARED_PROPOSAL;
+                spec.read_only != expected_read_only
+            });
+            if specs.is_empty() || invalid_permission {
+                return Err("Invalid shared diagnostic permissions".into());
             }
             self.specs = specs;
             self.shared = Some(provider);
@@ -375,6 +380,11 @@ impl ToolExecutor {
             .collect()
     }
 
+    pub(crate) fn is_shared_proposal(&self, tool: &str) -> bool {
+        self.shared.is_some() && tool == crate::SHARED_PROPOSAL
+            && self.specs.iter().any(|s| s.name == tool && !s.read_only)
+    }
+
     pub fn specs(&self) -> &[ToolSpec] {
         &self.specs
     }
@@ -389,7 +399,7 @@ impl ToolExecutor {
     /// Execute a registered tool. Text is redacted and capped, images have a separate format and size limit.
     pub async fn execute(&self, tool: &str, args: &Value) -> Result<String, String> {
         if let Some(provider) = &self.shared {
-            if !self.specs.iter().any(|s| s.read_only && s.name == tool) {
+            if !self.specs.iter().any(|s| s.read_only && s.name == tool) && !self.is_shared_proposal(tool) {
                 return Err("Tool outside the active resource grant".into());
             }
             return provider.run(tool, args).await;

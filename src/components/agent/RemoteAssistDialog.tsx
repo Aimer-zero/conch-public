@@ -367,7 +367,13 @@ export function RemoteAssistDialog({
       return {
         dot: connected ? "bg-ok" : "bg-warn",
         cls: connected ? "border-ok/30 bg-ok/10 text-ok" : "border-warn/30 bg-warn/10 text-warn",
-        label: t(connected ? "share.readOnly" : "assist.statusConnecting"),
+        label: t(
+          connected
+            ? customer.status?.allowProposals
+              ? "share.reviewing"
+              : "share.readOnly"
+            : "assist.statusConnecting",
+        ),
       };
     }
     if (effectiveState === "connected") {

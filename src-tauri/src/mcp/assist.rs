@@ -9,6 +9,9 @@ use std::{sync::Arc, time::Duration};
 pub const LIST: &str = "conch_assist_nodes";
 pub const INSPECT: &str = "conch_assist_inspect";
 pub const CONTROL: &str = "conch_assist_desktop";
+pub const EXEC_READONLY: &str = "conch_assist_exec_readonly";
+pub const EXEC_JOB: &str = "conch_assist_exec_job";
+pub const PROPOSE_EXEC: &str = "conch_assist_propose_exec";
 pub const ENDPOINT_KEY: &str = "mcp.desktop.endpoint.v1";
 const UNAVAILABLE: &str = "请打开新版 Conch 桌面端并启动本地 MCP 服务。 / Open the updated Conch desktop app and start its local MCP server.";
 
@@ -23,7 +26,7 @@ pub(crate) struct Inspection {
     pub service: Option<String>,
     pub params: Option<Value>,
 }
-#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     Metrics,
@@ -42,6 +45,9 @@ pub(crate) enum Action {
     SharedResources,
     ClusterSsh,
     DiagnosticJob,
+    ExecReadonly,
+    ExecJob,
+    ProposeExec,
     Services,
     Docker,
     Kubernetes,
@@ -71,6 +77,9 @@ impl Action {
             Self::SharedResources => "probe_shared_resources",
             Self::ClusterSsh => "probe_cluster_ssh_ro",
             Self::DiagnosticJob => "probe_diagnostic_job",
+            Self::ExecReadonly => "probe_shared_exec_readonly",
+            Self::ExecJob => "probe_shared_exec_job",
+            Self::ProposeExec => conch_probe::SHARED_PROPOSAL,
             Self::DiscoverEnv => "probe_environment",
             Self::Services => "probe_services_ro",
             Self::Docker => "probe_docker_readonly",
@@ -90,7 +99,22 @@ impl Action {
         }
         node.tools
             .iter()
-            .any(|s| (s.read_only || self.is_control()) && s.name == self.tool())
+            .any(|s| self.matches_spec(&s.name, s.read_only))
+    }
+    pub fn matches_spec(self, name: &str, read_only: bool) -> bool {
+        name == self.tool() && (self.is_control() || self.is_read_only() == read_only)
+    }
+    pub fn is_read_only(self) -> bool {
+        !matches!(self, Self::DesktopInput | Self::ProposeExec)
+    }
+    pub fn mcp_tool(self) -> &'static str {
+        match self {
+            Self::DesktopInput => CONTROL,
+            Self::ExecReadonly => EXEC_READONLY,
+            Self::ExecJob => EXEC_JOB,
+            Self::ProposeExec => PROPOSE_EXEC,
+            _ => INSPECT,
+        }
     }
     pub fn is_control(self) -> bool {
         matches!(self, Self::DesktopInput)
@@ -98,7 +122,32 @@ impl Action {
     pub fn is_evidence(self) -> bool {
         matches!(self, Self::EvidenceList | Self::EvidenceGet)
     }
-    pub const ALL: [Self; 23] = [
+    pub fn uses_params(self) -> bool {
+        matches!(
+            self,
+            Self::DesktopSnapshot
+                | Self::DesktopInput
+                | Self::ClusterSsh
+                | Self::DiagnosticJob
+                | Self::Services
+                | Self::Docker
+                | Self::Kubernetes
+                | Self::Database
+                | Self::Sql
+                | Self::LogSearch
+                | Self::EvidenceGet
+        )
+    }
+    pub fn is_exec(self) -> bool {
+        Self::EXEC_ACTIONS.contains(&self)
+    }
+    fn exec_action(name: &str) -> Option<Self> {
+        Self::EXEC_ACTIONS
+            .into_iter()
+            .find(|action| action.mcp_tool() == name)
+    }
+    const EXEC_ACTIONS: [Self; 3] = [Self::ExecReadonly, Self::ExecJob, Self::ProposeExec];
+    pub const ALL: [Self; 26] = [
         Self::Metrics,
         Self::HostDetails,
         Self::LogTail,
@@ -114,6 +163,9 @@ impl Action {
         Self::SharedResources,
         Self::ClusterSsh,
         Self::DiagnosticJob,
+        Self::ExecReadonly,
+        Self::ExecJob,
+        Self::ProposeExec,
         Self::Services,
         Self::Docker,
         Self::Kubernetes,
@@ -125,25 +177,71 @@ impl Action {
     ];
 }
 
+pub(super) fn is_assist_tool(name: &str) -> bool {
+    matches!(name, LIST | INSPECT | CONTROL) || is_exec_tool(name)
+}
+
+pub(super) fn is_exec_tool(name: &str) -> bool {
+    Action::exec_action(name).is_some()
+}
+
+// 先解析再逐字段脱敏。直接替换序列化字符串可能截掉字段末尾的引号和采样游标。
+pub(crate) fn redact_exec_json(raw: &str) -> Result<String, String> {
+    let invalid = "Invalid SSH diagnostic response / SSH 诊断响应无效";
+    let value: Value = serde_json::from_str(raw).map_err(|_| invalid)?;
+    if !value.is_object() {
+        return Err(invalid.into());
+    }
+    let safe = conch_assist_proto::redact_json_value(&value);
+    Ok(crate::mcp_client::redact_json_strings(&safe).to_string())
+}
+
+pub(crate) fn exec_result(check: &Inspection, hostname: &str, raw: &str) -> Result<String, String> {
+    let invalid = "Invalid SSH diagnostic response / SSH 诊断响应无效";
+    let mut content: Value = serde_json::from_str(raw).map_err(|_| invalid)?;
+    let fields = content.as_object_mut().ok_or(invalid)?;
+    if check.action == Action::ProposeExec {
+        // 只返回客户侧公开的轮询号和状态，桌面审批凭据不能经桥接透出。
+        fields.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "proposal_id"
+                    | "alias"
+                    | "status"
+                    | "expires_at_ms"
+                    | "exit_code"
+                    | "duration_ms"
+                    | "truncated"
+                    | "output"
+            )
+        });
+        if !fields
+            .get("proposal_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty() && id.len() <= 128)
+        {
+            return Err(invalid.into());
+        }
+    } else if check.action == Action::ExecJob
+        && fields
+            .get("job_id")
+            .and_then(Value::as_u64)
+            .is_none_or(|id| id == 0)
+    {
+        return Err(invalid.into());
+    }
+    Ok(json!({
+        "target":check.target, "hostname":hostname, "action":check.action, "content":content
+    })
+    .to_string())
+}
+
 impl Inspection {
     pub fn arguments(&self) -> Result<Value, String> {
         if self.target.is_empty() || self.target.len() > 100 {
             return Err("Invalid assistance target / 无效协助目标".into());
         }
-        if matches!(
-            self.action,
-            Action::DesktopSnapshot
-                | Action::DesktopInput
-                | Action::ClusterSsh
-                | Action::DiagnosticJob
-                | Action::Services
-                | Action::Docker
-                | Action::Kubernetes
-                | Action::Database
-                | Action::Sql
-                | Action::LogSearch
-                | Action::EvidenceGet
-        ) {
+        if self.action.uses_params() || self.action.is_exec() {
             if self.path.is_some()
                 || self.lines.is_some()
                 || self.server.is_some()
@@ -156,12 +254,22 @@ impl Inspection {
                 .as_ref()
                 .filter(|p| p.is_object() && p.to_string().len() <= 16384)
                 .ok_or("Expected params object, at most 16 KiB / 需要 params 对象，最大 16 KiB")?;
-            if matches!(self.action, Action::ClusterSsh) {
-                // 旧探针支持传入日志路径。外部 AI 的多机检查只开放无路径的固定预设。
-                if !params["preset"].as_str().is_some_and(|v| SSH_CHECKS.contains(&v)) {
-                    return Err("请选择只读 SSH 检查项 / Choose a fixed SSH check".into());
+            match self.action {
+                Action::ClusterSsh => {
+                    // 旧探针支持传入日志路径。外部 AI 的多机检查只开放无路径的固定预设。
+                    if !params["preset"]
+                        .as_str()
+                        .is_some_and(|v| SSH_CHECKS.contains(&v))
+                    {
+                        return Err("请选择只读 SSH 检查项 / Choose a fixed SSH check".into());
+                    }
+                    conch_probe::tools::validate_cluster_request(params)?;
                 }
-                conch_probe::tools::validate_cluster_request(params)?;
+                Action::ExecReadonly | Action::ExecJob => {
+                    super::assist_share::validate_exec(self.action.tool(), params)?;
+                }
+                Action::ProposeExec => super::assist_share::validate_proposal(params)?,
+                _ => {}
             }
             return Ok(params.clone());
         }
@@ -249,10 +357,35 @@ pub(crate) fn content_blocks(name: &str, args: &Value, raw: &str) -> Result<Valu
     Ok(json!([{"type":"text","text":raw}]))
 }
 
+fn exec_definition(spec: conch_assist_proto::ToolSpec, cfg: &McpConfig) -> Option<Value> {
+    let action = Action::EXEC_ACTIONS
+        .into_iter()
+        .find(|action| action.matches_spec(&spec.name, spec.read_only))?;
+    let name = action.mcp_tool();
+    check_policy(cfg, name).ok()?;
+    // 与客户侧复用同一份参数说明，控制端只增加用于选定协助节点的 target。
+    let mut schema = spec.input_schema;
+    schema["properties"]["target"] = json!({
+        "type":"string", "description":"Target ID from conch_assist_nodes"
+    });
+    schema["required"]
+        .as_array_mut()?
+        .insert(0, json!("target"));
+    Some(json!({
+        "name": name,
+        "description": format!(
+            "Use only when advertised by conch_assist_nodes. Get SSH aliases from shared_resources via conch_assist_inspect. {}",
+            spec.description
+        ),
+        "annotations": {"readOnlyHint":spec.read_only, "destructiveHint":!spec.read_only},
+        "inputSchema":schema
+    }))
+}
+
 pub fn definitions(cfg: &McpConfig) -> Vec<Value> {
     let inspections: Vec<_> = Action::ALL
         .into_iter()
-        .filter(|a| !a.is_control())
+        .filter(|a| a.mcp_tool() == INSPECT)
         .collect();
     let mut tools = vec![
         json!({"name":LIST,"description":"发现 Conch 远程协助工作台共享的在线探针，返回目标 ID、系统和本节点支持的已授权操作。诊断远程协助主机时先调用这里。 / Discover live, shared Remote Assist nodes and their supported checks.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
@@ -261,7 +394,78 @@ pub fn definitions(cfg: &McpConfig) -> Vec<Value> {
     if cfg.allows_full_access() {
         tools.push(json!({"name":CONTROL,"annotations":{"readOnlyHint":false,"destructiveHint":true},"description":"Operate a customer desktop through Conch after customer consent and AI desktop control sharing. First inspect desktop_windows and desktop_snapshot to obtain a fresh frame_id. All inputs consume that frame; inspect again to verify. This can change data. / 操作客户已授权桌面，每次操作需新的画面凭据。","inputSchema":{"type":"object","properties":{"target":{"type":"string"},"params":{"type":"object","description":"probe_desktop_action params_schema from conch_assist_nodes: frame_id, action, and action-specific input"}},"required":["target","params"],"additionalProperties":false}}));
     }
+    tools.extend(
+        super::assist_share::exec_specs()
+            .into_iter()
+            .filter_map(|spec| exec_definition(spec, cfg)),
+    );
     tools
+}
+
+pub(super) fn check_policy(cfg: &McpConfig, name: &str) -> Result<(), String> {
+    if !cfg.is_env_allowed("untagged") {
+        return Err("远程协助节点无环境标签，已被 MCP 环境策略阻止。 / Untagged assistance nodes are outside the MCP policy.".into());
+    }
+    // 工具可能由客户端缓存。分发时重新检查权限，再交给协助会话校验客户授权。
+    if name == CONTROL && !cfg.allows_full_access() {
+        return Err("桌面输入需 MCP 完全访问权限和客户授权。 / Desktop input requires full MCP access and customer consent.".into());
+    }
+    if name == PROPOSE_EXEC && !cfg.allow_proposals {
+        return Err(
+            "需先启用 MCP 变更提案。 / Enable MCP proposals before requesting customer approval."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn parse_request(name: &str, args: &Value) -> Result<Option<Inspection>, String> {
+    if name == LIST {
+        if !args.as_object().is_some_and(|a| a.is_empty()) {
+            return Err("Expected empty arguments / 此工具不接受参数".into());
+        }
+        return Ok(None);
+    }
+    let check = if name == INSPECT {
+        let check: Inspection = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+        // 即使客户端绕过 tools/list 直接传 action，也不能走通用只读入口。
+        if check.action.mcp_tool() != INSPECT {
+            return Err(format!("请使用专用工具 / Use {}", check.action.mcp_tool()));
+        }
+        check
+    } else {
+        let mut fields = args
+            .as_object()
+            .cloned()
+            .ok_or("Expected arguments / 需要参数对象")?;
+        let Some(Value::String(target)) = fields.remove("target") else {
+            return Err("Invalid assistance target / 无效协助目标".into());
+        };
+        let (action, params) = if name == CONTROL {
+            let params = fields
+                .remove("params")
+                .ok_or("Missing params / 缺少 params")?;
+            if !fields.is_empty() {
+                return Err("Unexpected desktop arguments / 桌面操作参数无效".into());
+            }
+            (Action::DesktopInput, params)
+        } else {
+            let action =
+                Action::exec_action(name).ok_or("Unknown assistance tool / 未知协助工具")?;
+            (action, Value::Object(fields))
+        };
+        Inspection {
+            target,
+            action,
+            params: Some(params),
+            path: None,
+            lines: None,
+            server: None,
+            service: None,
+        }
+    };
+    check.arguments()?;
+    Ok(Some(check))
 }
 
 pub(crate) async fn dispatch(
@@ -270,75 +474,47 @@ pub(crate) async fn dispatch(
     name: &str,
     args: &Value,
 ) -> Result<String, String> {
-    if !cfg.is_env_allowed("untagged") {
-        return Err("远程协助节点无环境标签，已被 MCP 环境策略阻止。 / Untagged assistance nodes are outside the MCP policy.".into());
-    }
-    // 工具可能由客户端缓存。分发时重新检查权限，再交给协助会话校验客户授权。
-    if name == CONTROL && !cfg.allows_full_access() {
-        return Err("桌面输入需 MCP 完全访问权限和客户授权。 / Desktop input requires full MCP access and customer consent.".into());
-    }
-    let request = if name == LIST {
-        if !args.as_object().is_some_and(|a| a.is_empty()) {
-            return Err("Expected empty arguments / 此工具不接受参数".into());
-        }
-        None
-    } else {
-        let check: Inspection = if name == CONTROL {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Input {
-                target: String,
-                params: Value,
-            }
-            let input: Input = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-            Inspection {
-                target: input.target,
-                action: Action::DesktopInput,
-                params: Some(input.params),
-                path: None,
-                lines: None,
-                server: None,
-                service: None,
-            }
-        } else {
-            let check: Inspection =
-                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-            if check.action.is_control() {
-                return Err(
-                    "Use conch_assist_desktop for input / 桌面输入请使用 conch_assist_desktop"
-                        .into(),
-                );
-            }
-            check
-        };
-        check.arguments()?;
-        Some(check)
-    };
+    check_policy(cfg, name)?;
+    let request = parse_request(name, args)?;
     let result = backend.remote_assist(request).await?;
-    if name == LIST && !cfg.allows_full_access() {
-        return readonly_nodes(&result);
+    if name == LIST {
+        return scoped_nodes(&result, cfg);
+    }
+    if is_exec_tool(name) {
+        return redact_exec_json(&result);
     }
     Ok(result)
 }
 
 // 无窗口客户端可能通过权限更高的桌面端转发。节点操作也要按调用方的权限收窄。
-fn readonly_nodes(raw: &str) -> Result<String, String> {
+fn scoped_nodes(raw: &str, cfg: &McpConfig) -> Result<String, String> {
     let invalid = "协助节点列表格式无效 / Invalid Remote Assist node list";
     let mut inventory: Value = serde_json::from_str(raw).map_err(|_| invalid)?;
     let nodes = inventory
         .get_mut("nodes")
         .and_then(Value::as_array_mut)
         .ok_or(invalid)?;
+    let visible = |value: &Value| {
+        Action::deserialize(value)
+            .ok()
+            .filter(|action| check_policy(cfg, action.mcp_tool()).is_ok())
+    };
     for node in nodes {
         if !node.is_object() {
             return Err(invalid.into());
         }
-        node["control_enabled"] = json!(false);
+        if !cfg.allows_full_access() {
+            node["control_enabled"] = json!(false);
+        }
         if let Some(actions) = node.get_mut("actions").and_then(Value::as_array_mut) {
-            actions.retain(|action| action.as_str() != Some("desktop_action"));
+            actions.retain(|action| visible(action).is_some());
         }
         if let Some(operations) = node.get_mut("operations").and_then(Value::as_array_mut) {
-            operations.retain(|op| op["tool"] == INSPECT && op["read_only"] == true);
+            operations.retain(|op| {
+                visible(&op["action"]).is_some_and(|action| {
+                    op["tool"] == action.mcp_tool() && op["read_only"] == action.is_read_only()
+                })
+            });
         }
     }
     Ok(inventory.to_string())
@@ -444,8 +620,13 @@ impl Endpoint {
 }
 
 // 两种桌面传输共用同一套响应校验，截图必须同时保留画面和帧元数据。
-pub(super) fn decode_assist_result(name: &str, args: &Value, rpc: &Value) -> Result<String, String> {
-    if name == INSPECT && args["action"] == "desktop_snapshot" && rpc["result"]["isError"] == false {
+pub(super) fn decode_assist_result(
+    name: &str,
+    args: &Value,
+    rpc: &Value,
+) -> Result<String, String> {
+    if name == INSPECT && args["action"] == "desktop_snapshot" && rpc["result"]["isError"] == false
+    {
         let blocks = rpc["result"]["content"].as_array().ok_or(UNAVAILABLE)?;
         let text = blocks
             .iter()
@@ -483,19 +664,31 @@ pub(super) fn decode_assist_result(name: &str, args: &Value, rpc: &Value) -> Res
     }
 }
 
+fn forward_arguments(request: Option<Inspection>) -> Result<(&'static str, Value), String> {
+    let Some(check) = request else {
+        return Ok((LIST, json!({})));
+    };
+    let name = check.action.mcp_tool();
+    let args = match name {
+        INSPECT => serde_json::to_value(check).map_err(|e| e.to_string())?,
+        CONTROL => json!({"target":check.target, "params":check.params}),
+        _ => {
+            // 顶层 action 在采样和提案中表示子操作，不能被内部路由名覆盖。
+            let mut fields = check.arguments()?;
+            fields["target"] = Value::String(check.target);
+            fields
+        }
+    };
+    Ok((name, args))
+}
+
 pub(crate) fn forward<'a>(
     store: &'a std::sync::Mutex<crate::store::Store>,
     data_dir: &'a std::path::Path,
     request: Option<Inspection>,
 ) -> BoxFuture<'a, Result<String, String>> {
     Box::pin(async move {
-        let (name, args) = match request {
-            Some(r) if r.action.is_control() => {
-                (CONTROL, json!({"target":r.target,"params":r.params}))
-            }
-            Some(r) => (INSPECT, serde_json::to_value(r).map_err(|e| e.to_string())?),
-            None => (LIST, json!({})),
-        };
+        let (name, args) = forward_arguments(request)?;
         // 正在运行的桌面端已提供独立的本机桥接。旧 HTTP 服务停用后数据库里仍可能
         // 留有地址，先读取其令牌会卡在钥匙串授权。桥接拒绝或超时后也不能重放操作。
         if let Some(bridge) = super::desktop_bridge::load_active(data_dir) {

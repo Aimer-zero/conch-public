@@ -282,7 +282,7 @@ pub async fn call_tool_with_policy(
             .unwrap_or("桌面桥接 JSON-RPC 错误");
         return Err(msg.to_string());
     }
-    if super::assist::wants_window(tool_name, &arguments) {
+    if super::assist::is_assist_tool(tool_name) {
         return super::assist::decode_assist_result(tool_name, &arguments, &rpc);
     }
     let text = rpc["result"]["content"][0]["text"]

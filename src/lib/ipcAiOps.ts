@@ -117,11 +117,17 @@ export const ipcAiOps = {
         ...(input.maxPeers !== undefined ? { maxPeers: input.maxPeers } : {}),
       },
     }),
-  remoteAssistSetExternalMcp: (roomId: number, enabled: boolean, allowControl?: boolean) =>
+  remoteAssistSetExternalMcp: (
+    roomId: number,
+    enabled: boolean,
+    allowControl?: boolean,
+    allowProposals?: boolean,
+  ) =>
     invoke<RemoteAssistStatus>("remote_assist_set_external_mcp", {
       roomId,
       enabled,
       ...(allowControl !== undefined ? { allowControl } : {}),
+      ...(allowProposals !== undefined ? { allowProposals } : {}),
     }),
   remoteAssistStatus: () => invoke<RemoteAssistStatus>("remote_assist_status"),
   remoteAssistSetLocalApprove: (mode: RemoteAssistApproveMode) =>

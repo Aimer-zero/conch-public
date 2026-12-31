@@ -29,8 +29,11 @@ const SERVER_INSTRUCTIONS: &str = concat!(
     "Return evidence-backed cause candidates and uncertainty. ",
     "Conch enforces environment scope, read-only inspection defaults, opt-in human-approved ",
     "change proposals, redacted MCP Resources & SRE Prompts, and local SQLite auditing. ",
-    "For Remote Assist, discover shared nodes with conch_assist_nodes, use conch_assist_inspect ",
-    "for observations. Desktop input requires full MCP access and separate customer consent."
+    "For Remote Assist, call conch_assist_nodes first and use only operations the node advertises. ",
+    "Get customer-approved aliases via conch_assist_inspect (shared_resources). ",
+    "Use conch_assist_exec_readonly for a permitted SSH check or conch_assist_exec_job for sampling. ",
+    "conch_assist_propose_exec requests customer approval. Check its status before reporting execution. ",
+    "Desktop input requires full MCP access and separate customer consent."
 );
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -663,7 +666,8 @@ pub(crate) async fn dispatch_rpc_value(
                     "error": { "code": -32602, "message": "Missing tool name" }
                 })
             } else {
-                let is_proposal = proposals::is_proposal_tool(tool_name);
+                let local_proposal = proposals::is_proposal_tool(tool_name);
+                let is_proposal = local_proposal || tool_name == super::assist::PROPOSE_EXEC;
                 let permit = if is_proposal {
                     shared
                         .proposal_concurrency
@@ -696,7 +700,7 @@ pub(crate) async fn dispatch_rpc_value(
                         }
                     }),
                     Some(_permit) => {
-                        if is_proposal {
+                        if local_proposal {
                             // Proposal tools manage independent human-approval wait and post-approval execution budgets.
                             let res = tools::call_tool(shared, tool_name, &arguments).await;
                             json!({
@@ -708,7 +712,7 @@ pub(crate) async fn dispatch_rpc_value(
                                 }
                             })
                         } else {
-                            let timeout = if matches!(tool_name, super::assist::INSPECT | super::assist::CONTROL) {
+                            let timeout = if super::assist::is_assist_tool(tool_name) {
                                 Duration::from_secs(85)
                             } else if crate::ops_engine::is_ops_engine_tool(tool_name) {
                                 Duration::from_secs(75)
@@ -726,7 +730,16 @@ pub(crate) async fn dispatch_rpc_value(
                                         Ok(json!([{"type":"text","text":res.text}]))
                                     } else { super::assist::content_blocks(tool_name,&arguments,&res.text) };
                                     match content {
-                                        Ok(content) => json!({"jsonrpc":"2.0", "id":id, "result":{"content":content, "isError":res.is_error}}),
+                                        Ok(content) => {
+                                            let mut result = json!({"content":content, "isError":res.is_error});
+                                            // 旧客户端和桌面桥接仍读文本块，新客户端可直接取结构化的游标和轮询号。
+                                            if !res.is_error && super::assist::is_exec_tool(tool_name) {
+                                                if let Ok(value) = serde_json::from_str::<Value>(&res.text) {
+                                                    result["structuredContent"] = value;
+                                                }
+                                            }
+                                            json!({"jsonrpc":"2.0", "id":id, "result":result})
+                                        }
                                         Err(e) => json!({"jsonrpc":"2.0", "id":id, "result":{"content":[{"type":"text","text":e}],"isError":true}}),
                                     }
                                 }

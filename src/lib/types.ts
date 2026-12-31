@@ -877,6 +877,7 @@ export interface RemoteAssistStatus {
   roomId?: number;
   externalMcpShare?: string | null;
   externalMcpControl?: boolean;
+  externalMcpProposals?: boolean;
   state: RemoteAssistStateKind;
   relayUrl: string;
   pairingCode: string | null;

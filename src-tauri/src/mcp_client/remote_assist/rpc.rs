@@ -1,4 +1,61 @@
 use super::*;
+use crate::mcp::assist::Action;
+use conch_probe::SHARED_PROPOSAL;
+
+const PROPOSAL_TARGET_REQUIRED: &str = "变更提案须指定 cluster_nodes 中的单个 peerId，不支持群发。 / Set node to one explicit peerId from cluster_nodes for a proposal.";
+
+impl AssistInner {
+    fn check_external_action(&self, external: Option<(&str, Action)>) -> Result<(), String> {
+        let Some((grant, action)) = external else {
+            return Ok(());
+        };
+        if self.external_grant() != Some(grant)
+            || (action == Action::ProposeExec && !self.status.external_mcp_proposals)
+            || (action.is_control() && !self.status.external_mcp_control)
+        {
+            return Err("协助授权已变更 / Assistance permission changed".into());
+        }
+        Ok(())
+    }
+}
+
+fn proposal_peer_id(selector: Option<&str>) -> Result<u32, String> {
+    // 不同客户可能同名，也可能都共享了 ssh-1。只按数字 ID 查找，旧版单节点 ID 可为 0。
+    let id = selector.ok_or(PROPOSAL_TARGET_REQUIRED)?;
+    id.parse::<u32>()
+        .ok()
+        .filter(|peer_id| peer_id.to_string() == id)
+        .ok_or_else(|| PROPOSAL_TARGET_REQUIRED.into())
+}
+
+fn proposal_tool(peer_ids: &[u32]) -> Option<McpRemoteTool> {
+    if peer_ids.is_empty() {
+        return None;
+    }
+    // 控制端固定提案协议，不能借用首个客户的参数说明来选择其他客户。
+    let spec = crate::mcp::assist_share::exec_specs()
+        .into_iter()
+        .find(|spec| spec.name == SHARED_PROPOSAL)?;
+    let mut schema = spec.input_schema;
+    schema["properties"]["node"] = json!({
+        "type": "integer", "enum": peer_ids,
+        "description": "One exact peerId from cluster_nodes. Use the same peerId for status."
+    });
+    schema["required"].as_array_mut()?.push(json!("node"));
+    Some(McpRemoteTool {
+        server_id: REMOTE_ASSIST_SERVER_ID.into(),
+        server_name: REMOTE_ASSIST_SERVER_NAME.into(),
+        tool_name: spec.name,
+        namespaced_name: format!("mcp__assist__{SHARED_PROPOSAL}"),
+        description: format!(
+            "[Remote Assist] {} {}",
+            spec.description, PROPOSAL_TARGET_REQUIRED
+        ),
+        input_schema: schema,
+        read_only_hint: false,
+        session_approved: false,
+    })
+}
 
 fn canonicalize_tool_name(raw: &str) -> &str {
     match raw.trim() {
@@ -11,6 +68,11 @@ fn canonicalize_tool_name(raw: &str) -> &str {
 
 fn find_node_tool_spec<'a>(specs: &'a [ToolSpec], requested: &str) -> Option<&'a ToolSpec> {
     let clean = requested.trim();
+    if clean == SHARED_PROPOSAL {
+        return specs
+            .iter()
+            .find(|s| s.name == SHARED_PROPOSAL && !s.read_only);
+    }
     let canonical = canonicalize_tool_name(clean);
     specs.iter().find(|s| {
         s.name == clean || s.name == canonical || canonicalize_tool_name(&s.name) == canonical
@@ -165,6 +227,7 @@ impl RemoteAssistManager {
         }
         let mut order: Vec<String> = Vec::new();
         let mut aggregated: HashMap<String, AggregatedTool> = HashMap::new();
+        let mut proposal_peers = Vec::new();
 
         for pid in peer_ids {
             let Some(peer) = inner.peers.get(&pid) else {
@@ -174,6 +237,15 @@ impl RemoteAssistManager {
                 continue;
             };
             for spec in &peer.tool_specs {
+                if crate::mcp_client::transport::sanitize_ident(&spec.name) == SHARED_PROPOSAL {
+                    if spec.name == SHARED_PROPOSAL
+                        && !spec.read_only
+                        && !proposal_peers.contains(&pid)
+                    {
+                        proposal_peers.push(pid);
+                    }
+                    continue;
+                }
                 // Image results are decoded into multimodal messages by the built-in Agent.
                 if let Some(existing) = aggregated.get_mut(&spec.name) {
                     existing.all_read_only &= spec.read_only;
@@ -224,6 +296,7 @@ impl RemoteAssistManager {
             });
         }
 
+        out.extend(proposal_tool(&proposal_peers));
         out
     }
 
@@ -249,11 +322,17 @@ impl RemoteAssistManager {
         tool_name: &str,
         arguments: Value,
         approved: bool,
-        external: Option<(&str, crate::mcp::assist::Action)>,
+        external: Option<(&str, Action)>,
     ) -> Result<RemoteAssistNodeCallResult, String> {
         let clean_tool = tool_name.trim();
         if clean_tool.is_empty() || clean_tool.len() > 256 {
             return Err("Remote Assist 工具名称无效".into());
+        }
+        if clean_tool == SHARED_PROPOSAL {
+            if peer_id.is_none() {
+                return Err(PROPOSAL_TARGET_REQUIRED.into());
+            }
+            crate::mcp::assist_share::validate_proposal(&arguments)?;
         }
 
         let (
@@ -273,6 +352,7 @@ impl RemoteAssistManager {
             if inner.status.state != "connected" || inner.status.nodes.is_empty() {
                 return Err("Remote Assist 尚未连接远端探测节点".into());
             }
+            inner.check_external_action(external)?;
             let out_tx = inner
                 .out_tx
                 .clone()
@@ -314,26 +394,19 @@ impl RemoteAssistManager {
             };
 
             let info = peer.info.as_ref().expect("checked is_some");
-            if let Some((grant, action)) = external {
-                if matches!(
-                    action,
-                    crate::mcp::assist::Action::ServiceReport
-                        | crate::mcp::assist::Action::FailedServices
-                ) && !info
-                    .service_servers
-                    .iter()
-                    .any(|s| arguments["server"].as_str() == Some(s.as_str()))
+            if let Some((_, action)) = external {
+                if matches!(action, Action::ServiceReport | Action::FailedServices)
+                    && !info
+                        .service_servers
+                        .iter()
+                        .any(|s| arguments["server"].as_str() == Some(s.as_str()))
                 {
                     return Err(
                         "Server is not shared by this access node / 该接入节点未授权此服务器"
                             .into(),
                     );
                 }
-                if inner.status.external_mcp_share.as_deref() != Some(grant)
-                    || (action.is_control() && !inner.status.external_mcp_control)
-                    || !(spec.read_only || action.is_control() && inner.status.external_mcp_control)
-                    || !action.supported(info)
-                {
+                if !action.matches_spec(&spec.name, spec.read_only) || !action.supported(info) {
                     return Err(
                         "协助目标未共享此操作 / Assistance target does not share this check".into(),
                     );
@@ -380,12 +453,14 @@ impl RemoteAssistManager {
             local_approve.as_str()
         );
 
-        let needs_local_approval = !(desktop_granted && local_approve != ApproveMode::Every)
-            && match local_approve {
-                ApproveMode::None => false,
-                ApproveMode::ReadonlyAuto => !spec_read_only,
-                ApproveMode::Every => true,
-            };
+        // 专用提案入口已检查控制端 MCP 开关。它只能请求客户审批或查询结果，
+        // 不能执行命令，也不能继承桌面控制授权或跳过逐次审批。
+        let customer_proposal = matches!(external, Some((_, Action::ProposeExec)));
+        let needs_local_approval = match local_approve {
+            ApproveMode::None => false,
+            ApproveMode::ReadonlyAuto => !spec_read_only && !desktop_granted && !customer_proposal,
+            ApproveMode::Every => true,
+        };
         if needs_local_approval && !approved {
             if let Ok(s) = store.lock() {
                 let _ = s.audit_add(0, &audit_cmd, "denied", &audit_reason, "blocked");
@@ -400,28 +475,6 @@ impl RemoteAssistManager {
         let req_id = next_req_id(session_id);
         let (resp_tx, resp_rx) = oneshot::channel::<Result<ToolCallResult, String>>();
 
-        let evidence_grant = {
-            let mut inner = self.state.lock().map_err(|e| e.to_string())?;
-            if inner.session_id != session_id || inner.status.state != "connected" {
-                return Err("Remote Assist 会话已断开".into());
-            }
-            if let Some((grant, _)) = external {
-                if inner.status.external_mcp_share.as_deref() != Some(grant)
-                    || inner.local_approve == ApproveMode::Every
-                {
-                    return Err("协助授权已变更 / Assistance permission changed".into());
-                }
-            }
-            let Some(peer) = inner.peers.get_mut(&target_peer_id) else {
-                return Err(format!("远端探测节点 #{target_peer_id} 已断开"));
-            };
-            if !Arc::ptr_eq(&peer.enc_tx, &enc_tx) {
-                return Err("协助节点连接已变更 / Node connection changed".into());
-            }
-            peer.pending_rpcs.insert(req_id.clone(), resp_tx);
-            inner.evidence_grant().map(str::to_owned)
-        };
-
         let started = Instant::now();
         let rpc_env = AssistEnvelope::RpcRequest {
             id: req_id.clone(),
@@ -432,10 +485,50 @@ impl RemoteAssistManager {
                 redacted_args
             },
         };
-        if let Err(err) =
-            seal_and_send_peer(&enc_tx, &out_tx, is_mux, target_peer_id, &rpc_env).await
-        {
-            self.cleanup_pending_rpc(session_id, target_peer_id, &req_id);
+
+        // 等待排队期间可能撤销共享。先获取发送锁和队列容量，再持会话锁复核授权，
+        // 从校验到加密入队之间不再等待，撤销后不会发出旧请求或消耗加密序号。
+        let queued: Result<Option<String>, String> = async {
+            let plain = serde_json::to_vec(&rpc_env).map_err(|e| e.to_string())?;
+            let mut sender = enc_tx.lock().await;
+            let permit = out_tx
+                .reserve()
+                .await
+                .map_err(|_| "Remote Assist 会话通道已关闭")?;
+            let mut inner = self.state.lock().map_err(|e| e.to_string())?;
+            if inner.session_id != session_id || inner.status.state != "connected" {
+                return Err("Remote Assist 会话已断开".into());
+            }
+            inner.check_external_action(external)?;
+            if inner.local_approve != local_approve
+                || (desktop_granted && !inner.status.external_mcp_control)
+            {
+                return Err("协助授权已变更 / Assistance permission changed".into());
+            }
+            let Some(peer) = inner.peers.get_mut(&target_peer_id) else {
+                return Err(format!("远端探测节点 #{target_peer_id} 已断开"));
+            };
+            if !Arc::ptr_eq(&peer.enc_tx, &enc_tx) {
+                return Err("协助节点连接已变更 / Node connection changed".into());
+            }
+            let frame = sender.seal(&plain)?;
+            peer.pending_rpcs.insert(req_id.clone(), resp_tx);
+            permit.send(if is_mux {
+                OutgoingControllerFrame::MuxBinary {
+                    peer_id: target_peer_id,
+                    frame,
+                }
+            } else {
+                OutgoingControllerFrame::RawBinary(frame)
+            });
+            // 只读调用方可读取证据，不能借此查询需要单独权限的提案结果。
+            Ok(inner
+                .external_grant()
+                .filter(|_| resolved_tool != Action::ProposeExec.tool())
+                .map(str::to_owned))
+        }
+        .await;
+        let evidence_grant = queued.inspect_err(|err| {
             if let Ok(s) = store.lock() {
                 let _ = s.audit_add(
                     0,
@@ -445,8 +538,7 @@ impl RemoteAssistManager {
                     "error",
                 );
             }
-            return Err(err);
-        }
+        })?;
 
         let rpc_res = match time::timeout(RPC_CALL_TIMEOUT, resp_rx).await {
             Ok(Ok(Ok(result))) => Ok(result),
@@ -469,6 +561,11 @@ impl RemoteAssistManager {
                 {
                     conch_assist_proto::window_snapshot::validate_encoded(&result.content)?;
                     result.content
+                } else if !result.is_error && external.is_some_and(|(_, action)| action.is_exec()) {
+                    if result.content.len() > 64 * 1024 {
+                        return Err("SSH response too large / SSH 诊断响应过大".into());
+                    }
+                    crate::mcp::assist::redact_exec_json(&result.content)?
                 } else {
                     redact_sensitive(&result.content)
                 };
@@ -479,17 +576,26 @@ impl RemoteAssistManager {
                     if inner.session_id == session_id {
                         // 请求飞行期间可能断开或重新授权。在持锁写入前核对授权和连接实例，
                         // 避免异步返回的旧结果重新进入已清空的诊断记录。
-                        let same_peer = inner.peers.get(&target_peer_id)
+                        let same_peer = inner
+                            .peers
+                            .get(&target_peer_id)
                             .is_some_and(|peer| Arc::ptr_eq(&peer.enc_tx, &enc_tx));
-                        if same_peer && evidence_grant.as_deref().is_some_and(|grant| {
-                            inner.evidence_grant() == Some(grant)
-                        }) {
+                        if same_peer
+                            && evidence_grant
+                                .as_deref()
+                                .is_some_and(|grant| inner.external_grant() == Some(grant))
+                        {
                             let image = matches!(
                                 resolved_tool.as_str(),
                                 "probe_desktop_snapshot" | "probe_window_snapshot"
                             );
+                            // 客户可能收窄主机环境授权。保留调用记录，诊断输出只经客户侧复核后实时返回。
+                            let live_only = resolved_tool == Action::ExecReadonly.tool()
+                                || resolved_tool == Action::ExecJob.tool();
                             let evidence_content = if image {
                                 "[image returned live]".to_string()
+                            } else if live_only {
+                                "[SSH diagnostic returned live]".to_string()
                             } else {
                                 content.chars().take(16384).collect()
                             };
@@ -501,7 +607,7 @@ impl RemoteAssistManager {
                                 "access_host": node_hostname, "node_label": node_label,
                                 "tool": resolved_tool, "captured_at_ms": now_unix_ms(),
                                 "ok": ok, "content": evidence_content,
-                                "truncated": !image && content.chars().count() > 16384,
+                                "truncated": !image && !live_only && content.chars().count() > 16384,
                             }));
                         }
                         inner.status.call_count = inner.status.call_count.saturating_add(1);
@@ -575,6 +681,9 @@ impl RemoteAssistManager {
         approved: bool,
     ) -> Result<Vec<RemoteAssistNodeCallResult>, String> {
         let clean_tool = tool_name.trim();
+        if clean_tool == SHARED_PROPOSAL {
+            return Err(PROPOSAL_TARGET_REQUIRED.into());
+        }
         if clean_tool.starts_with("probe_desktop_") || clean_tool == "probe_window_snapshot" {
             return Err(
                 "Desktop operations require one selected node / 桌面操作必须选择单个节点".into(),
@@ -689,7 +798,8 @@ impl RemoteAssistManager {
     /// Supports:
     /// - `cluster_nodes`: structured JSON inventory of all connected nodes.
     /// - `cluster_fanout`: concurrent read-only fan-out across `"all"` or selected nodes.
-    /// - Any probe tool with optional `arguments["node"]` (`"all"`/`"*"` for parallel fan-out,
+    /// - Shared command proposals require one explicit peer ID for submission and polling.
+    /// - Other probe tools with optional `arguments["node"]` (`"all"`/`"*"` for parallel fan-out,
     ///   specific `peerId`/`label`/`hostname`, or omitted for smart capability routing).
     pub async fn call_tool(
         &self,
@@ -764,6 +874,9 @@ impl RemoteAssistManager {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "cluster_fanout 缺少必需参数 tool".to_string())?;
+            if target_tool == SHARED_PROPOSAL {
+                return Err(PROPOSAL_TARGET_REQUIRED.into());
+            }
             if matches!(target_tool, "cluster_nodes" | "cluster_fanout") {
                 return Err(format!(
                     "cluster_fanout 不能递归调用元工具「{target_tool}」"
@@ -880,7 +993,9 @@ impl RemoteAssistManager {
             return Err("Choose one desktop node explicitly / 请明确选择一个客户桌面节点".into());
         }
 
-        if let Some(sel) = node_selector {
+        let peer_id = if clean_tool == SHARED_PROPOSAL {
+            Some(proposal_peer_id(node_selector.as_deref())?)
+        } else if let Some(sel) = node_selector {
             if sel.eq_ignore_ascii_case("all") || sel == "*" {
                 let results = self
                     .fanout_nodes(store, None, clean_tool, clean_args, approved)
@@ -904,27 +1019,13 @@ impl RemoteAssistManager {
                 resolve_node_selector(&inner.status.nodes, &sel)
                     .ok_or_else(|| format!("未找到名为「{sel}」的 Remote Assist 远端节点"))?
             };
-            let res = self
-                .call_node(
-                    store,
-                    Some(matched_peer_id),
-                    clean_tool,
-                    clean_args,
-                    approved,
-                )
-                .await?;
-            return Ok(McpToolCallOutput {
-                ok: res.ok,
-                content: res.content,
-                is_error: res.is_error,
-                server_name: REMOTE_ASSIST_SERVER_NAME.to_string(),
-                tool_name: res.tool_name,
-            });
-        }
+            Some(matched_peer_id)
+        } else {
+            None
+        };
 
-        // Omitted `node`: smart capability routing picks the first connected node supporting `clean_tool`.
         let res = self
-            .call_node(store, None, clean_tool, clean_args, approved)
+            .call_node(store, peer_id, clean_tool, clean_args, approved)
             .await?;
         Ok(McpToolCallOutput {
             ok: res.ok,

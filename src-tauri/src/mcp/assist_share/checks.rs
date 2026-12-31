@@ -1,4 +1,7 @@
-use super::{sampling, select, usable_ssh, Endpoint, Resource, CHANGED};
+use super::{
+    approval::{verify_shared_ssh, Approvals},
+    exec, now_epoch_ms, sampling, select, usable_ssh, Endpoint, Resource, CHANGED,
+};
 use crate::{
     mcp::{BoxFuture, McpBackend, TauriMcpBackend},
     pty::SessionManager,
@@ -36,6 +39,8 @@ pub(super) struct Diagnostics {
     runner: Arc<Runner>,
     pub(super) revoke: CancellationToken,
     job: Mutex<Option<sampling::Job>>,
+    commands: Option<Mutex<Option<sampling::Job>>>,
+    approvals: Option<Approvals>,
 }
 
 impl std::fmt::Debug for Diagnostics {
@@ -45,6 +50,8 @@ impl std::fmt::Debug for Diagnostics {
 }
 
 trait Inspector: Send + Sync {
+    fn verify_command(&self, resource: &Resource, command: &str) -> Result<(), &'static str>;
+
     fn inspect<'a>(
         &'a self,
         resource: &'a Resource,
@@ -53,6 +60,13 @@ trait Inspector: Send + Sync {
 }
 
 impl Inspector for AppHandle {
+    fn verify_command(&self, resource: &Resource, command: &str) -> Result<(), &'static str> {
+        let session = verify_shared_ssh(self, resource)?;
+        TauriMcpBackend { app: self.clone() }
+            .check_readonly_exec(&session.sid, command)
+            .map_err(|_| "Local policy blocked this check / 本机策略已阻止该检查")
+    }
+
     fn inspect<'a>(
         &'a self,
         resource: &'a Resource,
@@ -72,6 +86,7 @@ pub(super) struct Runner {
     pub resources: Vec<Resource>,
     checks: Arc<AtomicU64>,
     slots: Semaphore,
+    expires_at_ms: u64,
     revoke: CancellationToken,
 }
 
@@ -82,25 +97,52 @@ impl Diagnostics {
         revoke: CancellationToken,
         checks: Arc<AtomicU64>,
     ) -> Arc<Self> {
-        Self::with_inspector(Box::new(app), resources, revoke, checks)
+        Self::with_grant(app, resources, revoke, checks, false, None, u64::MAX)
     }
+
+    pub(super) fn with_grant(
+        app: AppHandle,
+        resources: Vec<Resource>,
+        revoke: CancellationToken,
+        checks: Arc<AtomicU64>,
+        allow_commands: bool,
+        approvals: Option<Approvals>,
+        expires_at_ms: u64,
+    ) -> Arc<Self> {
+        Self::with_inspector(
+            Box::new(app),
+            resources,
+            revoke,
+            checks,
+            allow_commands,
+            approvals,
+            expires_at_ms,
+        )
+    }
+
     fn with_inspector(
         inspector: Box<dyn Inspector>,
         resources: Vec<Resource>,
         revoke: CancellationToken,
         checks: Arc<AtomicU64>,
+        allow_commands: bool,
+        approvals: Option<Approvals>,
+        expires_at_ms: u64,
     ) -> Arc<Self> {
         let runner = Arc::new(Runner {
             inspector,
             resources,
             checks,
             slots: Semaphore::new(4),
+            expires_at_ms,
             revoke: revoke.clone(),
         });
         Arc::new(Self {
             runner,
             revoke,
             job: Mutex::new(None),
+            commands: allow_commands.then(|| Mutex::new(None)),
+            approvals,
         })
     }
     pub async fn check_access(&self) -> Value {
@@ -110,14 +152,30 @@ impl Diagnostics {
     }
 
     async fn dispatch(&self, tool: &str, args: &Value) -> Result<Value, String> {
-        if self.revoke.is_cancelled() {
+        if !self.runner.live() {
             return Err(CHANGED.into());
         }
         let resources = &self.runner.resources;
         match tool {
             LIST if args == &json!({}) => Ok(json!({"resources":resources.iter().map(|r|json!({
                 "alias":r.alias, "name":safe_text(&r.name,96),"engine":r.engine, "env":safe_text(&r.env,24)
-            })).collect::<Vec<_>>(),"mode":"readonly", "job":sampling::current(&self.job)?})),
+            })).collect::<Vec<_>>(),"mode":if self.approvals.is_some() { "approval_required" } else { "readonly" },
+                "job":sampling::current(&self.job)?})),
+            exec::READ if self.commands.is_some() => {
+                let request = exec::Read::parse(args)?;
+                let selected = exec::targets(resources, &request.targets)?;
+                Ok(self.runner.fanout(selected, &request.command).await)
+            }
+            exec::JOB => sampling::exec_request(
+                self.commands.as_ref().ok_or(INVALID)?,
+                self.runner.clone(),
+                exec::Request::parse(args)?,
+            ),
+            exec::PROPOSE => self
+                .approvals
+                .as_ref()
+                .ok_or(INVALID)?
+                .request(resources, args),
             SSH => {
                 conch_probe::tools::validate_cluster_request(args)?;
                 let request: SshRequest = decode(args)?;
@@ -191,6 +249,13 @@ impl SharedDiagnostics for Diagnostics {
             }),&["action"]),
         ];
         if self.runner.resources.iter().any(|r| r.engine == "ssh") {
+            tools.extend(exec::exec_specs().into_iter().filter(|s| {
+                if s.name == exec::PROPOSE {
+                    self.approvals.is_some()
+                } else {
+                    self.commands.is_some()
+                }
+            }));
             tools.push(spec(SSH,"Read-only checks over selected live SSH sessions. Omit targets for all shared SSH sessions.",json!({
                 "targets":targets,"preset":{"type":"string","enum":super::super::assist::SSH_CHECKS}
             }),&["preset"]));
@@ -206,6 +271,9 @@ impl SharedDiagnostics for Diagnostics {
     fn run<'a>(&'a self, tool: &'a str, args: &'a Value) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let result = self.dispatch(tool, args).await?.to_string();
+            if !self.runner.live() {
+                return Err(CHANGED.into());
+            }
             if result.len() > 60 * 1024 {
                 return Err("Select fewer targets / 请选择更少的资源".into());
             }
@@ -215,12 +283,44 @@ impl SharedDiagnostics for Diagnostics {
 }
 
 impl Runner {
+    pub(super) fn live(&self) -> bool {
+        // 休眠期间单调时钟可能暂停，唤醒后还要按实际时间检查授权。
+        if now_epoch_ms() >= self.expires_at_ms {
+            self.revoke.cancel();
+        }
+        !self.revoke.is_cancelled()
+    }
+
+    // 采样结果可能已缓存较久。按目标重新检查当前权限，保留其他主机仍可查看的结果。
+    pub(super) fn filter_results(&self, rows: &mut [Value], command: &str) {
+        let mut permitted = std::collections::HashMap::new();
+        for row in rows.iter_mut().filter(|row| row["ok"] == true) {
+            let alias = row["target"].as_str().unwrap_or_default();
+            let allowed = permitted.entry(alias.to_owned()).or_insert_with(|| {
+                self.resources
+                    .iter()
+                    .find(|r| r.alias == alias)
+                    .is_some_and(|r| self.inspector.verify_command(r, command).is_ok())
+            });
+            if !*allowed {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("output");
+                }
+                row["ok"] = json!(false);
+                row["error"] = json!(CHANGED);
+            }
+        }
+    }
+
     pub async fn check(&self, resource: &Resource, action: &str) -> Value {
         let start = Instant::now();
         let work = async {
             let _permit = self.slots.acquire().await.map_err(|_| CHANGED)?;
-            if self.revoke.is_cancelled() {
+            if !self.live() {
                 return Err(CHANGED);
+            }
+            if resource.engine == "ssh" && command(action).is_none() {
+                self.inspector.verify_command(resource, action)?;
             }
             self.checks.fetch_add(1, Ordering::Relaxed);
             self.inspector.inspect(resource, action).await
@@ -238,7 +338,7 @@ impl Runner {
         row
     }
     async fn fanout(&self, resources: Vec<Resource>, preset: &str) -> Value {
-        let results: Vec<_> = stream::iter(
+        let mut results: Vec<_> = stream::iter(
             resources
                 .iter()
                 .map(|r| self.check(r, preset))
@@ -247,8 +347,33 @@ impl Runner {
         .buffer_unordered(4)
         .collect()
         .await;
+        // 多台主机同时返回长计数器时，保留每个目标和退出状态，不丢弃整次诊断。
+        let budget = 48 * 1024 / results.len().max(1);
+        for row in &mut results {
+            limit_row(row, budget);
+        }
+        let field = if command(preset).is_none() {
+            self.filter_results(&mut results, preset);
+            "command"
+        } else {
+            "preset"
+        };
         let succeeded = results.iter().filter(|v| v["ok"] == true).count();
-        json!({"preset":preset,"total":results.len(),"succeeded":succeeded,"results":results})
+        json!({(field):preset,"total":results.len(),"succeeded":succeeded,"results":results})
+    }
+}
+
+pub(super) fn limit_row(row: &mut Value, bytes: usize) {
+    if !row["output"].is_string() || row.to_string().len() <= bytes {
+        return;
+    }
+    row["truncated"] = json!(true);
+    // 考虑控制字符、引号在 JSON 中转义后的长度。
+    while row.to_string().len() > bytes {
+        let Some(text) = row["output"].as_str().filter(|text| !text.is_empty()) else {
+            break;
+        };
+        row["output"] = json!(&text[..text.floor_char_boundary(text.len() / 2)]);
     }
 }
 
@@ -279,18 +404,30 @@ async fn ssh(
     preset: &str,
 ) -> Result<Value, &'static str> {
     let backend = TauriMcpBackend { app: app.clone() };
-    let cmd = command(preset).ok_or(INVALID)?;
-    if !backend
-        .list_sessions()
-        .map_err(|_| DISCONNECTED)?
-        .iter()
-        .any(|s| s.sid == sid && usable_ssh(s))
-    {
-        return Err(DISCONNECTED);
-    }
-    backend
-        .check_readonly_exec(sid, cmd)
-        .map_err(|_| "Local policy blocked this check / 本机策略已阻止该检查")?;
+    let fixed = command(preset);
+    let cmd = if let Some(cmd) = fixed {
+        if !backend
+            .list_sessions()
+            .map_err(|_| DISCONNECTED)?
+            .iter()
+            .any(|s| s.sid == sid && usable_ssh(s))
+        {
+            return Err(DISCONNECTED);
+        }
+        backend
+            .check_readonly_exec(sid, cmd)
+            .map_err(|_| "Local policy blocked this check / 本机策略已阻止该检查")?;
+        cmd
+    } else {
+        // Runner 已在取得并发配额后复核主机与本机策略。此处仍按原文核对命令白名单。
+        super::command::validate(preset).map_err(|_| INVALID)?;
+        backend.record_audit(
+            preset,
+            &format!("已授权的远程 SSH 只读诊断 / Shared SSH diagnostic · {sid}"),
+            "assist_readonly",
+        );
+        preset
+    };
     let id = super::super::generate_token().map_err(|_| FAILED)?;
     let mgr = app.state::<SessionManager>();
     let result = mgr
@@ -300,7 +437,13 @@ async fn ssh(
     if result.interrupted || result.code != Some(0) {
         return Err(FAILED);
     }
-    Ok(json!(safe_text(&result.output, 1200)))
+    if fixed.is_none() && result.truncated {
+        return Err("Output limit exceeded / 诊断结果超出上限");
+    }
+    Ok(json!(safe_text(
+        &result.output,
+        if fixed.is_some() { 1200 } else { 64 * 1024 }
+    )))
 }
 
 fn mysql_statement(action: &str) -> Option<&'static str> {

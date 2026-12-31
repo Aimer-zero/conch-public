@@ -63,6 +63,15 @@ pub(super) fn sync_status_from_peers(inner: &mut AssistInner) {
     }
 
     inner.status.nodes = nodes;
+    // 最后一位允许提案的客户离开后，不把本次权限留给下一位客户。
+    if inner.status.nodes.is_empty() {
+        inner.revoke_external_share();
+    } else if inner.status.external_mcp_proposals && !inner.supports_proposals() {
+        let control = inner.status.external_mcp_control;
+        if inner.grant_external_access(control, false).is_err() {
+            inner.revoke_external_share();
+        }
+    }
 }
 
 pub(super) async fn seal_and_send_peer(
@@ -338,9 +347,7 @@ pub(super) fn finish_session_state(
         }
         inner.out_tx = None;
         inner.active = None;
-        inner.status.external_mcp_share = None;
-        inner.status.external_mcp_control = false;
-        inner.evidence.clear();
+        inner.revoke_external_share();
         match exit {
             SessionExit::Cancelled => {
                 fail_all_pending_rpcs(&mut inner, "Remote Assist 会话已主动断开");

@@ -104,6 +104,11 @@ function AssistWorkbenchSession({
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const userApproved = status.localApproveMode === "every";
+  const externalDisabled =
+    sharingBusy || updatingApprove || userApproved || status.state !== "connected" || !status.roomId;
+  const proposalsAvailable = nodes.some((node) =>
+    node.tools.some((tool) => tool.name === "probe_shared_propose_exec" && tool.readOnly === false),
+  );
 
   // Keep selectedNodeId valid when nodes change
   useEffect(() => {
@@ -248,7 +253,8 @@ function AssistWorkbenchSession({
 
   // Header controls
   const handleApproveSwitch = async (mode: RemoteAssistApproveMode) => {
-    if (updatingApprove || mode === status.localApproveMode) return;
+    if (sharingBusy || updatingApprove || mode === status.localApproveMode) return;
+    setSharingError("");
     setUpdatingApprove(true);
     try {
       const next = await ipc.remoteAssistSetLocalApprove(mode);
@@ -258,14 +264,20 @@ function AssistWorkbenchSession({
     }
   };
 
-  const toggleExternalShare = async () => {
-    if (sharingBusy || !status.roomId) return;
+  const toggleExternalAccess = async (setting: "share" | "control" | "proposals") => {
+    if (externalDisabled || !status.roomId) return;
     setSharingBusy(true);
     setSharingError("");
     try {
-      onStatusChange(await ipc.remoteAssistSetExternalMcp(status.roomId, !status.externalMcpShare));
+      const next = await ipc.remoteAssistSetExternalMcp(
+        status.roomId,
+        setting !== "share" || !status.externalMcpShare,
+        setting === "control" ? !status.externalMcpControl : undefined,
+        setting === "proposals" ? !status.externalMcpProposals : undefined,
+      );
+      onStatusChange(next);
     } catch (error) {
-      setSharingError(String(error));
+      setSharingError(errMsg(error));
     } finally {
       setSharingBusy(false);
     }
@@ -361,7 +373,7 @@ function AssistWorkbenchSession({
                     role="radio"
                     aria-checked={selected}
                     data-active={selected}
-                    disabled={updatingApprove}
+                    disabled={updatingApprove || sharingBusy}
                     onClick={() => void handleApproveSwitch(opt.value)}
                     className="ui-segmented-item"
                   >
@@ -458,8 +470,8 @@ function AssistWorkbenchSession({
           <button
             type="button"
             aria-pressed={Boolean(status.externalMcpShare)}
-            disabled={sharingBusy || status.state !== "connected" || !status.roomId}
-            onClick={() => void toggleExternalShare()}
+            disabled={externalDisabled}
+            onClick={() => void toggleExternalAccess("share")}
             title={t("assistWb.externalHint")}
             className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-md border border-edge bg-panel px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-raised aria-pressed:border-ok/40 aria-pressed:text-ok disabled:opacity-50"
           >
@@ -472,32 +484,34 @@ function AssistWorkbenchSession({
                   : "assistWb.externalOff",
             )}
           </button>
+          {proposalsAvailable && (
+            <button
+              type="button"
+              aria-pressed={Boolean(status.externalMcpProposals)}
+              disabled={externalDisabled || !status.externalMcpShare}
+              title={t("assistWb.proposalHint")}
+              onClick={() => void toggleExternalAccess("proposals")}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-edge bg-panel px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-raised aria-pressed:border-warn/40 aria-pressed:text-warn disabled:opacity-50"
+            >
+              <ShieldCheck size={13} aria-hidden="true" />
+              {t(status.externalMcpProposals ? "assistWb.proposalsOn" : "assistWb.proposalsOff")}
+            </button>
+          )}
           {nodes.some((node) => node.tools.some((tool) => tool.name === "probe_desktop_action")) && (
             <button
               type="button"
               aria-pressed={Boolean(status.externalMcpControl)}
-              disabled={sharingBusy || !status.roomId}
+              disabled={externalDisabled}
               title={t("assistDesktop.controlHint")}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-edge bg-panel px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-raised aria-pressed:border-warn/40 aria-pressed:text-warn disabled:opacity-50"
-              onClick={async () => {
-                setSharingBusy(true);
-                setSharingError("");
-                try {
-                  onStatusChange(
-                    await ipc.remoteAssistSetExternalMcp(status.roomId!, true, !status.externalMcpControl),
-                  );
-                } catch (e) {
-                  setSharingError(errMsg(e));
-                } finally {
-                  setSharingBusy(false);
-                }
-              }}
+              onClick={() => void toggleExternalAccess("control")}
             >
               <Bot size={13} />
               {t(status.externalMcpControl ? "assistDesktop.controlOn" : "assistDesktop.controlOff")}
             </button>
           )}
         </div>
+        {userApproved && <p className="text-[11px] text-weak">{t("assistWb.externalEvery")}</p>}
         {sharingError && (
           <div role="alert" className="text-xs text-danger">
             {sharingError}

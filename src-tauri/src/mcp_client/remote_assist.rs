@@ -41,7 +41,6 @@ pub(crate) async fn check_share_relay(url: &url::Url) -> Result<(), String> {
     identity::check_relay_dns_ssrf(url).await
 }
 
-
 use super::{is_forbidden_metadata_ip, McpRemoteTool, McpToolCallOutput};
 use crate::{redact::redact_sensitive, store::Store};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -204,6 +203,8 @@ pub struct RemoteAssistStatus {
     pub external_mcp_share: Option<String>,
     #[serde(default)]
     pub external_mcp_control: bool,
+    #[serde(default)]
+    pub external_mcp_proposals: bool,
     pub state: String,
     pub relay_url: String,
     pub pairing_code: Option<String>,
@@ -235,6 +236,7 @@ impl RemoteAssistStatus {
             room_id: 0,
             external_mcp_share: None,
             external_mcp_control: false,
+            external_mcp_proposals: false,
             state: "idle".to_string(),
             relay_url: String::new(),
             pairing_code: None,
@@ -417,9 +419,51 @@ struct AssistInner {
     evidence: std::collections::VecDeque<Value>,
 }
 
+const EVERY_BLOCKS_EXTERNAL: &str =
+    "逐次审批模式下无法开启外部 AI 访问。 / External AI access is unavailable in per-call approval mode.";
+
 impl AssistInner {
-    // 诊断记录只属于当前开放的只读共享，不能跨授权或在逐次审批时复用。
-    fn evidence_grant(&self) -> Option<&str> {
+    fn supports_proposals(&self) -> bool {
+        self.status
+            .nodes
+            .iter()
+            .any(|node| crate::mcp::assist::Action::ProposeExec.supported(node))
+    }
+
+    fn revoke_external_share(&mut self) {
+        self.status.external_mcp_share = None;
+        self.status.external_mcp_control = false;
+        self.status.external_mcp_proposals = false;
+        self.evidence.clear();
+    }
+
+    // 同一房间改变权限后也要更换目标 ID，避免旧请求和缓存结果跨授权生效。
+    fn grant_external_access(&mut self, control: bool, proposals: bool) -> Result<(), String> {
+        if self.local_approve == ApproveMode::Every {
+            return Err(EVERY_BLOCKS_EXTERNAL.into());
+        }
+        if proposals && !self.supports_proposals() {
+            return Err(
+                "没有客户授权变更提案。 / No customer has enabled change proposals.".into(),
+            );
+        }
+        if self.status.external_mcp_share.is_some()
+            && self.status.external_mcp_control == control
+            && self.status.external_mcp_proposals == proposals
+        {
+            return Ok(());
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+        self.status.external_mcp_share = Some(bytes.iter().map(|b| format!("{b:02x}")).collect());
+        self.status.external_mcp_control = control;
+        self.status.external_mcp_proposals = proposals;
+        self.evidence.clear();
+        Ok(())
+    }
+
+    // 外部客户端无法参与控制端逐次审批，发现、调用和诊断记录均需同一份有效授权。
+    fn external_grant(&self) -> Option<&str> {
         if self.status.state != "connected" || self.local_approve == ApproveMode::Every {
             return None;
         }
@@ -427,7 +471,7 @@ impl AssistInner {
     }
 
     fn allows_external_result(&self, grant: &str, peer_id: u32) -> bool {
-        self.evidence_grant() == Some(grant) && self.peers.contains_key(&peer_id)
+        self.external_grant() == Some(grant) && self.peers.contains_key(&peer_id)
     }
 }
 
@@ -501,6 +545,8 @@ impl RemoteAssistManager {
         &self,
         room_id: u64,
         enabled: bool,
+        allow_control: Option<bool>,
+        allow_proposals: Option<bool>,
     ) -> Result<RemoteAssistStatus, String> {
         let (snapshot, sink) = {
             let mut inner = self.state.lock().map_err(|e| e.to_string())?;
@@ -508,14 +554,17 @@ impl RemoteAssistManager {
                 return Err("协助会话已变更 / Assistance room changed".into());
             }
             if !enabled {
-                inner.status.external_mcp_share = None;
-                inner.status.external_mcp_control = false;
-                inner.evidence.clear();
-            } else if inner.status.external_mcp_share.is_none() {
-                let mut bytes = [0u8; 16];
-                getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-                inner.status.external_mcp_share =
-                    Some(bytes.iter().map(|b| format!("{b:02x}")).collect());
+                inner.revoke_external_share();
+            } else {
+                // 提案必须单独开启，不能由过期的按钮事件重新打开已撤销的共享。
+                if (allow_proposals.is_some() || allow_control == Some(false))
+                    && inner.external_grant().is_none()
+                {
+                    return Err("请先开启外部 AI 访问。 / Enable external AI access first.".into());
+                }
+                let control = allow_control.unwrap_or(inner.status.external_mcp_control);
+                let proposals = allow_proposals.unwrap_or(inner.status.external_mcp_proposals);
+                inner.grant_external_access(control, proposals)?;
             }
             (inner.status.clone(), inner.sink.clone())
         };
@@ -523,59 +572,33 @@ impl RemoteAssistManager {
         Ok(snapshot)
     }
 
-    fn set_external_control(
-        &self,
-        room_id: u64,
-        enabled: bool,
-    ) -> Result<RemoteAssistStatus, String> {
-        let (status, sink) = {
-            let mut inner = self.state.lock().map_err(|e| e.to_string())?;
-            if inner.session_id != room_id
-                || inner.status.state != "connected"
-                || inner.status.external_mcp_share.is_none()
-            {
-                return Err("Assistance room is not shared / 协助会话尚未共享".into());
-            }
-            if inner.status.external_mcp_control != enabled {
-                let mut bytes = [0u8; 16];
-                getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-                inner.status.external_mcp_share =
-                    Some(bytes.iter().map(|b| format!("{b:02x}")).collect());
-                inner.evidence.clear();
-            }
-            inner.status.external_mcp_control = enabled;
-            (inner.status.clone(), inner.sink.clone())
-        };
-        sink.emit_state(&status);
-        Ok(status)
-    }
-
     pub(crate) fn external_nodes(&self) -> Result<String, String> {
         use crate::mcp::assist::Action;
         let inner = self.state.lock().map_err(|e| e.to_string())?;
         let status = &inner.status;
-        let grant = status
-            .external_mcp_share
-            .as_deref()
-            .filter(|_| status.state == "connected");
-        let Some(grant) = grant else {
+        let Some(grant) = inner.external_grant() else {
+            if status.state == "connected" && inner.local_approve == ApproveMode::Every {
+                return Ok(json!({"state":"approval_required", "nodes":[], "hint":"逐次审批模式下外部 AI 不能调用远程工具。 / External access is unavailable in per-call approval mode."}).to_string());
+            }
             let state = if status.state == "connected" {
                 "sharing_disabled"
             } else {
                 &status.state
             };
-            return Ok(json!({"state":state,"nodes":[], "hint":"连接节点后在远程协助工作台开启「外部 AI 只读」。 / Connect a node and enable External AI access in Remote Assist."}).to_string());
+            return Ok(json!({"state":state,"nodes":[], "hint":"连接节点后在远程协助工作台开启「外部 AI 访问」。 / Connect a node and enable External AI access in Remote Assist."}).to_string());
         };
         let nodes: Vec<_> = status.nodes.iter().map(|node| {
             let actions: Vec<_> = Action::ALL.into_iter().filter(|action|
-                action.supported(node) && (!action.is_control() || status.external_mcp_control)
+                action.supported(node)
+                    && (!action.is_control() || status.external_mcp_control)
+                    && (*action != Action::ProposeExec || status.external_mcp_proposals)
             ).collect();
             let operations: Vec<_> = actions.iter().map(|action| {
-                let nested = matches!(action,Action::DesktopSnapshot|Action::DesktopInput|Action::Services|Action::Docker|Action::Kubernetes|Action::Database|Action::Sql|Action::LogSearch|Action::ClusterSsh|Action::DiagnosticJob|Action::EvidenceGet);
+                let spec = inner.peers.get(&node.peer_id)
+                    .and_then(|peer| peer.tool_specs.iter().find(|s| action.matches_spec(&s.name, s.read_only)));
                 let schema = match action {
                     Action::ClusterSsh => {
-                        let targets = inner.peers.get(&node.peer_id)
-                            .and_then(|p| p.tool_specs.iter().find(|spec| spec.name == action.tool()))
+                        let targets = spec
                             .and_then(|spec| spec.input_schema.pointer("/properties/targets"))
                             .cloned().unwrap_or_else(|| json!({"type":"array","items":{"type":"string"}}));
                         json!({"type":"object","properties":{"targets":targets,
@@ -584,11 +607,16 @@ impl RemoteAssistManager {
                     }
                     Action::EvidenceGet => json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
                     Action::LogTail => json!({"type":"object","properties":{"path":{"type":"string"},"lines":{"type":"integer","minimum":1,"maximum":200}},"required":["path"],"additionalProperties":false}),
-                    Action::ServiceReport | Action::FailedServices => inner.peers.get(&node.peer_id).and_then(|p|p.tool_specs.iter().find(|s|s.name==action.tool())).map(|s|s.input_schema.clone()).unwrap_or_else(||json!({"type":"object"})),
-                    _ if nested => inner.peers.get(&node.peer_id).and_then(|p|p.tool_specs.iter().find(|s|s.name==action.tool())).map(|s|s.input_schema.clone()).unwrap_or_else(||json!({"type":"object"})),
+                    _ if action.uses_params() || action.is_exec() || matches!(action, Action::ServiceReport | Action::FailedServices) => {
+                        spec.map(|s| s.input_schema.clone()).unwrap_or_else(||json!({"type":"object"}))
+                    }
                     _ => json!({"type":"object","properties":{},"additionalProperties":false}),
                 };
-                json!({"tool":if action.is_control(){crate::mcp::assist::CONTROL}else{crate::mcp::assist::INSPECT},"action":action,"argument_location":if nested{"params"}else{"root"},"params_schema":schema,"read_only":!action.is_control()})
+                json!({
+                    "tool": action.mcp_tool(), "action": action,
+                    "argument_location": if action.uses_params() {"params"} else {"root"},
+                    "params_schema": schema, "read_only": action.is_read_only()
+                })
             }).collect();
             json!({"operations":operations,"control_enabled":status.external_mcp_control,"db_aliases":node.db_aliases,"target":format!("{grant}:{}",node.peer_id),"hostname":node.hostname,"label":node.label,
                 "os":node.os,"arch":node.arch,"probe_version":node.probe_version,"actions":actions,"log_dirs":node.log_dirs,"service_servers":node.service_servers})
@@ -643,6 +671,9 @@ impl RemoteAssistManager {
         }
         if !result.ok {
             return Err(result.content);
+        }
+        if check.action.is_exec() {
+            return crate::mcp::assist::exec_result(&check, &result.hostname, &result.content);
         }
         if matches!(
             check.action,
@@ -710,21 +741,30 @@ pub async fn remote_assist_set_external_mcp(
     room_id: u64,
     enabled: bool,
     allow_control: Option<bool>,
+    allow_proposals: Option<bool>,
 ) -> Result<RemoteAssistStatus, String> {
-    if enabled {
+    // 收回权限不能依赖本地 MCP 仍在运行或允许访问。
+    let revoking = matches!(
+        (allow_control, allow_proposals),
+        (Some(false), None) | (None, Some(false)) | (Some(false), Some(false))
+    );
+    if enabled && !revoking {
         let status = assist.status().await;
         if status.room_id != room_id || status.state != "connected" {
             return Err("协助会话已变更 / Assistance room changed".into());
         }
+        if status.local_approve_mode == ApproveMode::Every.as_str() {
+            return Err(EVERY_BLOCKS_EXTERNAL.into());
+        }
         mcp.ensure_assist_server(&app).await?;
-    }
-    let status = assist.set_external_share(room_id, enabled)?;
-    if enabled {
-        if let Some(control) = allow_control {
-            return assist.set_external_control(room_id, control);
+        if allow_proposals == Some(true) && !mcp.status_snapshot().await.allow_proposals {
+            return Err(
+                "请先在 MCP 设置中开启变更提案。 / Enable change proposals in MCP settings first."
+                    .into(),
+            );
         }
     }
-    Ok(status)
+    assist.set_external_share(room_id, enabled, allow_control, allow_proposals)
 }
 
 #[tauri::command]

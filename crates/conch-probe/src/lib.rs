@@ -560,6 +560,9 @@ pub async fn run_probe_with_approver(
     run_probe_with_shutdown(cfg, approver, ctrl_c, None).await
 }
 
+/// Only the customer desktop can accept a proposal and ask its local operator.
+pub const SHARED_PROPOSAL: &str = "probe_shared_propose_exec";
+
 /// Desktop resource grants are a separate tool set. No CLI or window tools are inherited.
 pub trait SharedDiagnostics: Send + Sync + std::fmt::Debug {
     fn tools(&self) -> Vec<conch_assist_proto::ToolSpec>;
@@ -1113,13 +1116,17 @@ async fn handle_rpc_request(
 
     // 2. Approval engine enforcing probe's local ApproveMode ceiling.
     let desktop_grant = tool == desktop::ACTION && executor.desktop.is_some() && approve_mode != ApproveMode::Every;
-    let needs_prompt = !desktop_grant && match approve_mode {
+    // 此操作只入队或查询本机审批，不能从中继传入审批结果。实际执行仍须客户确认。
+    let queued_proposal = executor.is_shared_proposal(&tool) && approve_mode == ApproveMode::ReadonlyAuto;
+    let needs_prompt = !desktop_grant && !queued_proposal && match approve_mode {
         ApproveMode::None => false,
         ApproveMode::ReadonlyAuto => !spec.read_only,
         ApproveMode::Every => true,
     };
 
-    let approved_by = if desktop_grant { "customer-desktop-session".to_string() } else if !needs_prompt {
+    let approved_by = if queued_proposal {
+        "customer-approval-queue".to_string()
+    } else if desktop_grant { "customer-desktop-session".to_string() } else if !needs_prompt {
         match approve_mode {
             ApproveMode::None => "auto-none".to_string(),
             ApproveMode::ReadonlyAuto => "auto-readonly".to_string(),

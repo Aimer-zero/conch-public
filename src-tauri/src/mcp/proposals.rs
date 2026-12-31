@@ -117,7 +117,7 @@ impl PendingProposals {
 
 }
 
-struct ProposalGuard {
+pub(super) struct ProposalGuard {
     proposals: Arc<PendingProposals>,
     backend: Arc<dyn McpBackend>,
     id: String,
@@ -194,19 +194,24 @@ enum ApprovalOutcome {
     Cancelled,
 }
 
+/// 弹窗和等待通道必须一起释放，远程协助撤销时同样关闭桌面审批。
+pub(super) fn open_desktop_prompt(
+    proposals: Arc<PendingProposals>,
+    backend: Arc<dyn McpBackend>,
+    event: McpProposalEvent,
+) -> Result<(ProposalGuard, oneshot::Receiver<ProposalDecision>), String> {
+    let rx = proposals.insert(event.clone())?;
+    let guard = ProposalGuard { proposals, backend, id: event.id.clone() };
+    guard.backend.emit_proposal(&event)?;
+    Ok((guard, rx))
+}
+
 async fn request_human_approval(
     shared: &ServerShared,
     event: McpProposalEvent,
     wait_secs: u64,
 ) -> Result<ApprovalOutcome, String> {
-    let id = event.id.clone();
-    let rx = shared.proposals.insert(event.clone())?;
-    let _guard = ProposalGuard {
-        proposals: shared.proposals.clone(),
-        backend: shared.backend.clone(),
-        id,
-    };
-    shared.backend.emit_proposal(&event)?;
+    let (_guard, rx) = open_desktop_prompt(shared.proposals.clone(), shared.backend.clone(), event)?;
     match tokio::time::timeout(Duration::from_secs(wait_secs.max(1)), rx).await {
         Ok(Ok(decision)) => {
             if decision.approved {

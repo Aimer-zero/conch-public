@@ -21,7 +21,9 @@ export function ShareIndicator() {
       className="statusbar-action gap-2 border-l border-edge pl-2.5 text-warn"
     >
       <Unplug size={12} />
-      {t("share.indicator", { count: status.resources.length })}
+      {t(status.allowProposals ? "share.proposalIndicator" : "share.indicator", {
+        count: status.resources.length,
+      })}
     </button>
   );
 }
@@ -32,12 +34,16 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [verified, setVerified] = useState(false);
+  const [allowCommands, setAllowCommands] = useState(false);
+  const [allowProposals, setAllowProposals] = useState(false);
   const [minutes, setMinutes] = useState("30");
   const [busy, setBusy] = useState("");
   const [checks, setChecks] = useState<AccessCheck[]>([]);
   const [error, setError] = useState("");
   const { status, active, stop } = session;
   const access = active ? status : preview;
+  const hasSsh = preview?.resources.some((r) => r.engine === "ssh" && selected.includes(r.alias));
+  const showProposals = active ? status?.allowProposals : allowProposals;
   const message = error || session.error || (!preview && !text && status?.error);
   async function perform(kind: string, work: () => Promise<void>) {
     setBusy(kind);
@@ -50,10 +56,15 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
       setBusy("");
     }
   }
+  function resetPermissions() {
+    setVerified(false);
+    setAllowCommands(false);
+    setAllowProposals(false);
+  }
   function reset() {
     setPreview(null);
     setText("");
-    setVerified(false);
+    resetPermissions();
     setSelected([]);
     setChecks([]);
     setError("");
@@ -71,7 +82,13 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
           <div>
             <h2 className="text-[15px] font-semibold">
               {active
-                ? t(status?.phase === "connected" ? "share.sharing" : "share.connecting")
+                ? t(
+                    status?.phase === "connected"
+                      ? showProposals
+                        ? "share.proposalSharing"
+                        : "share.sharing"
+                      : "share.connecting",
+                  )
                 : t("share.title")}
             </h2>
           </div>
@@ -160,11 +177,12 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
                         className="accent-neutral-200"
                         checked={picked}
                         disabled={!!busy || (!picked && selected.length >= 16)}
-                        onChange={() =>
+                        onChange={() => {
+                          resetPermissions();
                           setSelected((prev) =>
                             picked ? prev.filter((v) => v !== r.alias) : [...prev, r.alias],
-                          )
-                        }
+                          );
+                        }}
                       />
                     )}
                     {r.engine === "ssh" ? (
@@ -192,6 +210,13 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
               })}
               {!access.resources.length && <p className="p-4 text-weak">{t("share.empty")}</p>}
             </div>
+            {active && (status?.allowCommands || showProposals) && (
+              <p className="text-weak">
+                {[status?.allowCommands && t("share.commands"), showProposals && t("share.proposals")]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
             {active
               ? null
               : preview && (
@@ -239,6 +264,38 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
                         {t("share.test")}
                       </button>
                     </div>
+                    {hasSsh && (
+                      <fieldset disabled={!!busy} className="flex flex-wrap gap-x-6 gap-y-2">
+                        <label className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            className="accent-neutral-200"
+                            checked={allowCommands}
+                            onChange={(e) => {
+                              setVerified(false);
+                              setAllowCommands(e.target.checked);
+                            }}
+                          />
+                          {t("share.commands")}
+                        </label>
+                        <label className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            className="accent-neutral-200"
+                            checked={allowProposals}
+                            disabled={!preview.proposalsEnabled}
+                            onChange={(e) => {
+                              setVerified(false);
+                              setAllowProposals(e.target.checked);
+                            }}
+                          />
+                          {t("share.proposals")}
+                        </label>
+                        {!preview.proposalsEnabled && (
+                          <span className="text-weak">{t("share.proposalsOff")}</span>
+                        )}
+                      </fieldset>
+                    )}
                     {preview.insecure && <p className="text-warn">{t("share.insecure")}</p>}
                     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-edge pt-4">
                       <label className="flex max-w-lg items-center gap-2 leading-5">
@@ -249,7 +306,7 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
                           disabled={!!busy}
                           onChange={(e) => setVerified(e.target.checked)}
                         />
-                        {t("share.confirm")}
+                        {t(allowProposals ? "share.confirmProposals" : "share.confirm")}
                       </label>
                       <button
                         type="button"
@@ -257,7 +314,13 @@ export function CustomerShare({ session }: { session: ReturnType<typeof useCusto
                         className="h-8 rounded-md bg-neutral-100 px-4 font-semibold text-neutral-950 disabled:opacity-40"
                         onClick={() =>
                           void perform("start", async () => {
-                            await share.start(preview.id, selected, Number(minutes));
+                            await share.start(
+                              preview.id,
+                              selected,
+                              Number(minutes),
+                              !!hasSsh && allowCommands,
+                              !!hasSsh && allowProposals,
+                            );
                             reset();
                           })
                         }

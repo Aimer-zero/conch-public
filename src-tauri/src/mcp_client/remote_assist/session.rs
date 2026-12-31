@@ -13,6 +13,10 @@ impl RemoteAssistManager {
             if app.is_some() {
                 inner.sink = EventSink::from_app(app);
             }
+            if parsed == ApproveMode::Every {
+                // 切回只读免批时，外部 AI 必须由操作员重新授权。
+                inner.revoke_external_share();
+            }
             inner.local_approve = parsed;
             inner.status.local_approve_mode = parsed.as_str().to_string();
             (inner.status.clone(), inner.sink.clone())
@@ -345,6 +349,7 @@ impl RemoteAssistManager {
                 fail_peer_pending_rpcs(&mut peer, "Remote Assist 会话已断开");
                 peers_to_goodbye.push((peer_id, peer.enc_tx));
             }
+            inner.revoke_external_share();
             inner.status =
                 RemoteAssistStatus::idle(inner.local_approve, inner.controller_identity.as_ref());
             (
